@@ -57,10 +57,26 @@ const localDateValue = (date: Date) => {
   return `${year}-${month}-${day}`
 }
 
+const fetchReportLogo = async () => {
+  const response = await fetch('/image/h.png')
+  if (!response.ok) throw new Error('Impossible de charger le logo de l’université.')
+  const blob = await response.blob()
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('Impossible de lire le logo de l’université.'))
+    }
+    reader.onerror = () => reject(new Error('Impossible de lire le logo de l’université.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 export default function ReportsPage() {
   const { facultyNames } = useFaculties()
   const [facultyStats, setFacultyStats] = useState<FacultyStats[]>([])
   const [paymentRows, setPaymentRows] = useState<PaymentReportRow[]>([])
+  const [activeStudentIds, setActiveStudentIds] = useState<Set<number>>(() => new Set())
   const [totalStudents, setTotalStudents] = useState(0)
   const [totalRevenue, setTotalRevenue] = useState(0)
   const [totalSpend, setTotalSpend] = useState(0)
@@ -74,15 +90,16 @@ export default function ReportsPage() {
   const [activeChart, setActiveChart] = useState<'enrollment' | 'revenue' | 'balance'>('enrollment')
 
   const fetchReportData = useCallback(async () => {
-    const [studentsRes, paymentsRes, spendRes, statusRes] = await Promise.all([
+    const [studentsRes, paymentsRes, spendRes, statusRes, studentPaymentsRes] = await Promise.all([
       supabase.from('student').select('id, first_name, last_name, faculty'),
       supabase.from('payment_history').select('id, created_at, amount, balance, student_id, insert_by, level,method').order('created_at', { ascending: false }),
       supabase.from('spent_in_company').select('amount'),
-      supabase.from('student_status').select('student_id, year_study'),
+      supabase.from('student_status').select('id, student_id, year_study, is_active').order('id', { ascending: false }),
+      supabase.from('student_payment').select('id, student_id, balance').order('id', { ascending: false }),
     ])
 
-    if (studentsRes.error || paymentsRes.error || spendRes.error || statusRes.error) {
-      setReportError(studentsRes.error?.message || paymentsRes.error?.message || spendRes.error?.message || statusRes.error?.message || 'Erreur de chargement des rapports')
+    if (studentsRes.error || paymentsRes.error || spendRes.error || statusRes.error || studentPaymentsRes.error) {
+      setReportError(studentsRes.error?.message || paymentsRes.error?.message || spendRes.error?.message || statusRes.error?.message || studentPaymentsRes.error?.message || 'Erreur de chargement des rapports')
       setLoading(false)
       return
     }
@@ -90,7 +107,18 @@ export default function ReportsPage() {
     const students = studentsRes.data || []
     const payments = paymentsRes.data || []
     const spends = spendRes.data || []
-    const levelByStudentId = new Map((statusRes.data || []).map(status => [status.student_id, status.year_study]))
+    const latestStatusByStudentId = new Map<number, { year_study: number | null; is_active: boolean | null }>()
+    for (const status of statusRes.data || []) {
+      if (status.student_id !== null && !latestStatusByStudentId.has(status.student_id)) {
+        latestStatusByStudentId.set(status.student_id, { year_study: status.year_study, is_active: status.is_active })
+      }
+    }
+    const latestBalanceByStudentId = new Map<number, number | string | null>()
+    for (const payment of studentPaymentsRes.data || []) {
+      if (payment.student_id !== null && !latestBalanceByStudentId.has(payment.student_id)) {
+        latestBalanceByStudentId.set(payment.student_id, payment.balance)
+      }
+    }
     const profileIds = [...new Set(payments.map(payment => payment.insert_by).filter((id): id is string => Boolean(id)))]
     const { data: profiles, error: profilesError } = profileIds.length
       ? await supabase.from('profiles').select('id, full_name, email').in('id', profileIds)
@@ -105,12 +133,15 @@ export default function ReportsPage() {
     setReportError('')
     const studentById = new Map(students.map(student => [student.id, student]))
     const profileById = new Map((profiles || []).map(profile => [profile.id, profile]))
+    const activeStudents = students.filter(student => latestStatusByStudentId.get(student.id)?.is_active !== false)
+    const activeIds = new Set(activeStudents.map(student => student.id))
+    setActiveStudentIds(activeIds)
     const reportRows: PaymentReportRow[] = payments.map(payment => {
       const student = studentById.get(payment.student_id)
       const profile = payment.insert_by ? profileById.get(payment.insert_by) : null
       return {
         ...payment,
-        level: payment.level ?? levelByStudentId.get(payment.student_id) ?? null,
+        level: payment.level ?? latestStatusByStudentId.get(payment.student_id ?? -1)?.year_study ?? null,
         studentName: student ? `${student.first_name || ''} ${student.last_name || ''}`.trim() || `Étudiant #${student.id}` : `Étudiant #${payment.student_id ?? 'inconnu'}`,
         faculty: student?.faculty || 'Non renseignée',
         insertedBy: profile?.full_name || profile?.email || 'Non renseigné',
@@ -127,12 +158,14 @@ export default function ReportsPage() {
     setTotalSpend(totalSp)
 
     // Build per-faculty stats
-    const faculties = [...new Set(students.map(student => student.faculty).filter((faculty): faculty is string => Boolean(faculty)))]
+    const faculties = [...new Set(activeStudents.map(student => student.faculty).filter((faculty): faculty is string => Boolean(faculty)))]
     const stats: FacultyStats[] = faculties.map(faculty => {
-      const facultyStudents = students.filter(s => s.faculty === faculty)
+      const facultyStudents = activeStudents.filter(s => s.faculty === faculty)
       const studentIds = new Set(facultyStudents.map(s => s.id))
       const facultyPayments = payments.filter(p => studentIds.has(p.student_id))
-      const paidStudentIds = new Set(facultyPayments.map(p => p.student_id))
+      const paidStudentIds = new Set(facultyStudents
+        .filter(student => Number(latestBalanceByStudentId.get(student.id)) === 0)
+        .map(student => student.id))
       const revenue = facultyPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
 
       return {
@@ -171,163 +204,230 @@ export default function ReportsPage() {
       (!selectedFaculty || payment.faculty === selectedFaculty)
   })
   const periodTotal = periodPayments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0)
+  const periodFacultyStats = (period !== 'custom' || isValidCustomRange ? facultyStats : [])
+    .filter(stat => !selectedFaculty || stat.faculty === selectedFaculty)
+    .map(stat => ({
+      ...stat,
+      revenue: periodPayments
+        .filter(payment => activeStudentIds.has(payment.student_id ?? -1) && payment.faculty === stat.faculty)
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0),
+    }))
+  const chartFacultyStats = periodFacultyStats.filter(stat => stat.faculty.trim() && stat.revenue > 0)
+  const showFacultyChart = (period === 'month' || period === 'custom') && chartFacultyStats.length > 0
   const periodLabel = period === 'day' ? 'Jour' : period === 'week' ? 'Semaine' : period === 'month' ? 'Mois' : 'Intervalle personnalisé'
   const periodDateLabel = period === 'month'
     ? periodStart.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
     : `${periodStart.toLocaleDateString('fr-FR')} - ${new Date(periodEnd.getTime() - 1).toLocaleDateString('fr-FR')}`
 
-  const dailyTotals = periodPayments.reduce((totals, payment) => {
-    const date = localDateValue(new Date(payment.created_at))
-    totals.set(date, (totals.get(date) || 0) + (Number(payment.amount) || 0))
-    return totals
-  }, new Map<string, number>())
-  const monthlyTotals = new Map<string, number>()
-  for (const [date, amount] of dailyTotals) {
-    const month = date.slice(0, 7)
-    monthlyTotals.set(month, (monthlyTotals.get(month) || 0) + amount)
-  }
-  const periodDayCount = Math.max(0, Math.ceil((periodEnd.getTime() - periodStart.getTime()) / 86400000))
-  const useMonthlyChart = period === 'custom' && periodDayCount > 90
-  const chartDates = period === 'day'
-    ? [localDateValue(periodStart)]
-    : useMonthlyChart
-      ? (() => {
-          const month = new Date(periodStart.getFullYear(), periodStart.getMonth(), 1)
-          const months: string[] = []
-          while (month < periodEnd) {
-            months.push(localDateValue(month))
-            month.setMonth(month.getMonth() + 1)
-          }
-          return months
-        })()
-      : Array.from({ length: periodDayCount }, (_, index) => {
-          const date = new Date(periodStart)
-          date.setDate(date.getDate() + index)
-          return localDateValue(date)
-        })
-  const chartValues = chartDates.map(date => ({
-    date,
-    amount: useMonthlyChart
-      ? monthlyTotals.get(date.slice(0, 7)) || 0
-      : dailyTotals.get(date) || 0,
-  }))
-  const formatChartDate = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString('fr-FR', useMonthlyChart
-    ? { month: 'short', year: '2-digit' }
-    : { day: '2-digit', month: '2-digit' })
   const reportTitle = `Rapport des paiements - ${periodDateLabel}`
   const reportFaculty = selectedFaculty || 'Toutes les facultés'
   const safeFilename = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
-  const downloadPaymentPDF = () => {
-    const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
-    const pageWidth = pdf.internal.pageSize.getWidth()
-    const pageHeight = pdf.internal.pageSize.getHeight()
-    const margin = 12
+  const downloadPaymentPDF = async () => {
+    try {
+      const logoDataUrl = await fetchReportLogo()
+      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+      const pageWidth = pdf.internal.pageSize.getWidth()
+      const pageHeight = pdf.internal.pageSize.getHeight()
+      const margin = 12
+      const contentWidth = pageWidth - margin * 2
 
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(18)
-    pdf.text('Rapport des paiements', margin, 16)
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(10)
-    pdf.text(`Periode: ${periodLabel} | ${periodDateLabel}`, margin, 23)
-    pdf.text(`Faculte: ${reportFaculty}`, margin, 29)
-    pdf.text(`Total paye: $${periodTotal.toLocaleString()} HT | Transactions: ${periodPayments.length}`, margin, 35)
-
-    const chartTop = 42
-    const chartHeight = 32
-    const chartWidth = pageWidth - margin * 2
-    const slotWidth = chartWidth / Math.max(chartValues.length, 1)
-    const maxAmount = Math.max(...chartValues.map(item => item.amount), 1)
-    chartValues.forEach((item, index) => {
-      const barHeight = item.amount > 0 ? (item.amount / maxAmount) * chartHeight : 0
-      const barWidth = Math.max(1, Math.min(12, slotWidth * 0.58))
-      const x = margin + index * slotWidth + (slotWidth - barWidth) / 2
-      const y = chartTop + chartHeight - barHeight
-      if (barHeight > 0) {
-        pdf.setFillColor(5, 150, 105)
-        pdf.rect(x, y, barWidth, barHeight, 'F')
-      }
-      if (chartValues.length <= 10 || index % 3 === 0 || index === chartValues.length - 1) {
-        pdf.setFontSize(7)
-        pdf.setTextColor(75, 85, 99)
-        pdf.text(formatChartDate(item.date), x + barWidth / 2, chartTop + chartHeight + 4, { align: 'center' })
-      }
-    })
-    pdf.setDrawColor(209, 213, 219)
-    pdf.line(margin, chartTop + chartHeight, pageWidth - margin, chartTop + chartHeight)
-
-    const columns = [
-      { label: 'Date', x: margin, width: 30 },
-      { label: 'Etudiant', x: margin + 30, width: 46 },
-      { label: 'Faculte', x: margin + 76, width: 38 },
-      { label: 'Niveau', x: margin + 114, width: 18 },
-      { label: 'Montant paye', x: margin + 132, width: 30 },
-      { label: 'Solde apres', x: margin + 162, width: 30 },
-      { label: 'Mode de payment', x: margin + 192, width: 69 },
-      { label: 'Enregistré par', x: margin + 192, width: 69 },
-    ]
-    let y = 84
-    const drawTableHeader = () => {
-      pdf.setFillColor(243, 244, 246)
-      pdf.rect(margin, y - 5, pageWidth - margin * 2, 8, 'F')
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(8)
-      pdf.setTextColor(31, 41, 55)
-      columns.forEach(column => pdf.text(column.label, column.x + 1, y))
-      y += 5
-    }
-
-    drawTableHeader()
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(8)
-    periodPayments.forEach(payment => {
-      if (y > pageHeight - 12) {
-        pdf.addPage()
-        y = 16
-        drawTableHeader()
+      const drawPageHeader = () => {
+        pdf.addImage(logoDataUrl, 'PNG', margin, 5, 48, 15)
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(15)
+        pdf.setTextColor(31, 41, 55)
+        pdf.text('Rapport des paiements', margin + 54, 11)
         pdf.setFont('helvetica', 'normal')
         pdf.setFontSize(8)
+        pdf.text('Université d’Études Internationales · Tél: 48-809-772 · udelformationuniversitaire@gmail.com', margin + 54, 16)
+        pdf.setFontSize(9)
+        pdf.text(`Période : ${periodLabel} | ${periodDateLabel} · Faculté : ${reportFaculty}`, margin + 54, 22)
+        pdf.text(`Total payé : $${periodTotal.toLocaleString()} HT · Transactions : ${periodPayments.length}`, margin + 54, 27)
       }
-      const values: string[] = [
-        new Date(payment.created_at).toLocaleString('fr-FR'),
-        payment.studentName,
-        payment.faculty,
-        payment.level == null ? '-' : String(payment.level),
-        `$${(Number(payment.amount) || 0).toLocaleString()} HT`,
-        `$${(Number(payment.balance) || 0).toLocaleString()} HT`,
-        payment.method || '-',
-        payment.insertedBy,
-      ]
-      values.forEach((value, index) => {
-        const column = columns[index]
-        const lines = pdf.splitTextToSize(value, column.width - 2) as string[]
-        pdf.text(lines[0] || '', column.x + 1, y)
-      })
-      pdf.setDrawColor(229, 231, 235)
-      pdf.line(margin, y + 2, pageWidth - margin, y + 2)
-      y += 8
-    })
 
-    pdf.save(`rapport-paiements-${period}-${localDateValue(periodStart)}-${safeFilename(reportFaculty)}.pdf`)
+      drawPageHeader()
+      let y = 37
+      if (showFacultyChart) {
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(9)
+        pdf.setTextColor(31, 41, 55)
+        pdf.text('Revenus par faculté', margin, y)
+        y += 6
+
+        const labelWidth = 62
+        const barX = margin + labelWidth
+        const barWidth = contentWidth - labelWidth - 24
+        const maxAmount = Math.max(...chartFacultyStats.map(stat => stat.revenue))
+        chartFacultyStats.forEach(stat => {
+          if (y > pageHeight - 18) {
+            pdf.addPage()
+            drawPageHeader()
+            y = 37
+          }
+          const label = pdf.splitTextToSize(stat.faculty, labelWidth - 3)[0] || ''
+          pdf.setFont('helvetica', 'normal')
+          pdf.setFontSize(7)
+          pdf.setTextColor(75, 85, 99)
+          pdf.text(label, margin, y)
+          pdf.setFillColor(5, 150, 105)
+          pdf.rect(barX, y - 3, barWidth * (stat.revenue / maxAmount), 3, 'F')
+          pdf.setTextColor(31, 41, 55)
+          pdf.text(`$${stat.revenue.toLocaleString()}`, pageWidth - margin, y, { align: 'right' })
+          y += 7
+        })
+        y += 4
+      }
+
+      const transactionColumns = [
+        { label: 'Date', width: 30 },
+        { label: 'Étudiant', width: 42 },
+        { label: 'Faculté', width: 35 },
+        { label: 'Niveau', width: 19 },
+        { label: 'Montant payé', width: 31 },
+        { label: 'Solde après', width: 30 },
+        { label: 'Mode de paiement', width: 39 },
+        { label: 'Enregistré par', width: contentWidth - 226 },
+      ]
+      y = 37
+      const drawTransactionTableHeader = () => {
+        pdf.setFillColor(243, 244, 246)
+        pdf.rect(margin, y - 5, contentWidth, 8, 'F')
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(7)
+        pdf.setTextColor(31, 41, 55)
+        let x = margin + 1
+        transactionColumns.forEach(column => {
+          pdf.text(column.label, x, y)
+          x += column.width
+        })
+        y += 5
+      }
+      if (y > pageHeight - 18) {
+        pdf.addPage()
+        drawPageHeader()
+        y = 37
+      }
+      drawTransactionTableHeader()
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(7)
+      periodPayments.forEach(payment => {
+        if (y > pageHeight - 12) {
+          pdf.addPage()
+          drawPageHeader()
+          y = 37
+          drawTransactionTableHeader()
+          pdf.setFont('helvetica', 'normal')
+          pdf.setFontSize(7)
+        }
+        const values = [
+          new Date(payment.created_at).toLocaleString('fr-FR'),
+          payment.studentName,
+          payment.faculty,
+          payment.level == null ? '-' : String(payment.level),
+          `$${(Number(payment.amount) || 0).toLocaleString()} HT`,
+          `$${(Number(payment.balance) || 0).toLocaleString()} HT`,
+          payment.method || '-',
+          payment.insertedBy,
+        ]
+        let x = margin + 1
+        values.forEach((value, index) => {
+          pdf.text(pdf.splitTextToSize(value, transactionColumns[index].width - 2)[0] || '', x, y)
+          x += transactionColumns[index].width
+        })
+        pdf.setDrawColor(229, 231, 235)
+        pdf.line(margin, y + 2, pageWidth - margin, y + 2)
+        y += 7
+      })
+
+      const facultyColumns = [
+        { label: 'Faculté', width: 93 },
+        { label: 'Étudiants actifs', width: 42 },
+        { label: 'Payés', width: 32 },
+        { label: 'Non payés', width: 40 },
+        { label: 'Revenus période', width: contentWidth - 207 },
+      ]
+      const drawFacultyTableHeader = () => {
+        pdf.setFillColor(243, 244, 246)
+        pdf.rect(margin, y - 5, contentWidth, 8, 'F')
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(7)
+        pdf.setTextColor(31, 41, 55)
+        let x = margin + 1
+        facultyColumns.forEach(column => {
+          pdf.text(column.label, x, y)
+          x += column.width
+        })
+        y += 5
+      }
+      y += 8
+      if (y > pageHeight - 25) {
+        pdf.addPage()
+        drawPageHeader()
+        y = 37
+      }
+      pdf.setFont('helvetica', 'bold')
+      pdf.setFontSize(10)
+      pdf.setTextColor(31, 41, 55)
+      pdf.text('Détail par faculté · période sélectionnée', margin, y)
+      y += 7
+      drawFacultyTableHeader()
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(7)
+      if (periodFacultyStats.length === 0) {
+        pdf.text('Aucune donnée disponible', margin + 1, y)
+        y += 7
+      }
+      periodFacultyStats.forEach(stat => {
+        if (y > pageHeight - 12) {
+          pdf.addPage()
+          drawPageHeader()
+          y = 37
+          pdf.setFont('helvetica', 'bold')
+          pdf.setFontSize(10)
+          pdf.text('Détail par faculté · période sélectionnée', margin, y)
+          y += 7
+          drawFacultyTableHeader()
+          pdf.setFont('helvetica', 'normal')
+          pdf.setFontSize(7)
+        }
+        let x = margin + 1
+        const values = [stat.faculty, String(stat.students), String(stat.paid), String(stat.unpaid), `$${stat.revenue.toLocaleString()} HT`]
+        values.forEach((value, index) => {
+          pdf.text(pdf.splitTextToSize(value, facultyColumns[index].width - 2)[0] || '', x, y)
+          x += facultyColumns[index].width
+        })
+        pdf.setDrawColor(229, 231, 235)
+        pdf.line(margin, y + 2, pageWidth - margin, y + 2)
+        y += 7
+      })
+
+      pdf.save(`rapport-paiements-${period}-${localDateValue(periodStart)}-${safeFilename(reportFaculty)}.pdf`)
+      setReportError('')
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Impossible de générer le rapport PDF.')
+    }
   }
 
   const printPaymentReport = () => {
     const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, character => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[character] || character)
-    const chartWidth = Math.max(chartValues.length * 28, 560)
-    const maxAmount = Math.max(...chartValues.map(item => item.amount), 1)
-    const bars = chartValues.map((item, index) => {
-      const barHeight = item.amount > 0 ? (item.amount / maxAmount) * 130 : 0
-      const x = index * 28 + 8
-      return `<g><rect x="${x}" y="${150 - barHeight}" width="16" height="${barHeight}" fill="#059669" rx="2"/><text x="${x + 8}" y="168" text-anchor="middle">${escapeHtml(formatChartDate(item.date))}</text></g>`
+    const maxAmount = Math.max(...chartFacultyStats.map(stat => stat.revenue), 1)
+    const chartRows = chartFacultyStats.map(stat => {
+      const barWidth = (stat.revenue / maxAmount) * 100
+      return `<div class="chart-row"><span class="chart-faculty" title="${escapeHtml(stat.faculty)}">${escapeHtml(stat.faculty)}</span><div class="chart-bar-track"><div class="chart-bar" style="width:${barWidth}%"></div></div><span class="chart-value">$${stat.revenue.toLocaleString()}</span></div>`
     }).join('')
+    const chartSection = showFacultyChart
+      ? `<section class="chart-section"><h2>Revenus par faculté</h2><div class="chart">${chartRows}</div></section>`
+      : ''
+    const facultyRows = periodFacultyStats.map(stat => `<tr><td>${escapeHtml(stat.faculty)}</td><td class="number">${stat.students}</td><td class="number">${stat.paid}</td><td class="number">${stat.unpaid}</td><td class="number">$${stat.revenue.toLocaleString()} HT</td></tr>`).join('')
     const tableRows = periodPayments.map(payment => `<tr><td>${escapeHtml(new Date(payment.created_at).toLocaleString('fr-FR'))}</td><td>${escapeHtml(payment.studentName)}</td><td>${escapeHtml(payment.faculty)}</td><td>${escapeHtml(payment.level ?? '-')}</td><td class="number">$${(Number(payment.amount) || 0).toLocaleString()} HT</td><td class="number">$${(Number(payment.balance) || 0).toLocaleString()} HT</td><td>${escapeHtml(payment.method)}</td><td>${escapeHtml(payment.insertedBy)}</td></tr>`).join('')
     const printWindow = window.open('', '_blank', 'width=1100,height=800')
     if (!printWindow) return
     printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${escapeHtml(reportTitle)}</title><style>
-      *{box-sizing:border-box}body{font:12px Arial,sans-serif;color:#1f2937;margin:24px}h1{font-size:22px;margin:0 0 8px}p{margin:4px 0}.summary{display:flex;gap:24px;margin:16px 0}.chart{width:100%;overflow:hidden;margin:16px 0 26px}.chart svg{display:block;max-width:100%;height:auto}.chart text{font:9px Arial,sans-serif;fill:#4b5563}table{width:100%;border-collapse:collapse;font-size:10px}th{background:#065f46;color:#fff;text-align:left}th,td{border:1px solid #d1d5db;padding:7px}.number{text-align:right;white-space:nowrap}tbody tr:nth-child(even){background:#f9fafb}@page{size:landscape;margin:12mm}@media print{body{margin:0}.chart{break-inside:avoid}thead{display:table-header-group}tr{break-inside:avoid}}
-      </style></head><body><h1>Rapport des paiements</h1><p><strong>Période :</strong> ${escapeHtml(periodLabel)} | ${escapeHtml(periodDateLabel)}</p><p><strong>Faculté :</strong> ${escapeHtml(reportFaculty)}</p><div class="summary"><p><strong>Total payé :</strong> $${periodTotal.toLocaleString()} HT</p><p><strong>Transactions :</strong> ${periodPayments.length}</p></div><div class="chart"><svg viewBox="0 0 ${chartWidth} 180" role="img" aria-label="Paiements par jour"><line x1="0" y1="150" x2="${chartWidth}" y2="150" stroke="#d1d5db"/>${bars}</svg></div><table><thead><tr><th>Date</th><th>Étudiant</th><th>Faculté</th><th>Niveau / Année</th><th>Montant payé</th><th>Solde après paiement</th><th>Mode de payment</th><th>Enregistré par</th></tr></thead><tbody>${tableRows || '<tr><td colspan="7">Aucun paiement pour cette sélection</td></tr>'}</tbody></table><script>window.addEventListener('load',()=>window.print())</script></body></html>`)
+      *{box-sizing:border-box}body{font:12px Arial,sans-serif;color:#1f2937;margin:24px}.export-header{text-align:center;border-bottom:3px solid #d32f2f;padding-bottom:8px;margin-bottom:16px}.logo{width:180px;height:60px;object-fit:contain}.university-info{font-size:10px;margin:4px 0}h1{font-size:22px;margin:0 0 8px}h2{font-size:15px;margin:20px 0 8px}p{margin:4px 0}.summary{display:flex;gap:24px;margin:16px 0}.chart-section{max-width:760px;margin:14px 0 22px}.chart{margin:8px 0}.chart-row{display:grid;grid-template-columns:minmax(100px,1fr) 3fr auto;align-items:center;gap:8px;margin:4px 0;min-height:14px}.chart-faculty{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4b5563}.chart-bar-track{height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden}.chart-bar{height:100%;background:#059669;border-radius:4px}.chart-value{min-width:64px;text-align:right;font-size:10px}table{width:100%;border-collapse:collapse;font-size:10px;margin-bottom:18px}th{background:#065f46;color:#fff;text-align:left}th,td{border:1px solid #d1d5db;padding:7px}.number{text-align:right;white-space:nowrap}tbody tr:nth-child(even){background:#f9fafb}@page{size:landscape;margin:12mm}@media print{body{margin:0}.chart-section{break-inside:avoid}thead{display:table-header-group}tr{break-inside:avoid}}
+      </style></head><body><header class="export-header"><img class="logo" src="${window.location.origin}/image/h.png" alt="Logo de l’UDEI"><p class="university-info">Université d’Études Internationales</p><p class="university-info">Tél: 48-809-772 | Email: udelformationuniversitaire@gmail.com</p></header><h1>Rapport des paiements</h1><p><strong>Période :</strong> ${escapeHtml(periodLabel)} | ${escapeHtml(periodDateLabel)}</p><p><strong>Faculté :</strong> ${escapeHtml(reportFaculty)}</p><div class="summary"><p><strong>Total payé :</strong> $${periodTotal.toLocaleString()} HT</p><p><strong>Transactions :</strong> ${periodPayments.length}</p></div>${chartSection}<h2>Transactions</h2><table><thead><tr><th>Date</th><th>Étudiant</th><th>Faculté</th><th>Niveau / Année</th><th>Montant payé</th><th>Solde après paiement</th><th>Mode de paiement</th><th>Enregistré par</th></tr></thead><tbody>${tableRows || '<tr><td colspan="8">Aucun paiement pour cette sélection</td></tr>'}</tbody></table><h2>Détail par faculté</h2><table><thead><tr><th>Faculté</th><th>Étudiants actifs</th><th>Payés</th><th>Non payés</th><th>Revenus de la période</th></tr></thead><tbody>${facultyRows || '<tr><td colspan="5">Aucune donnée disponible</td></tr>'}</tbody></table><script>window.addEventListener('load',()=>window.print())</script></body></html>`)
     printWindow.document.close()
   }
 
@@ -338,10 +438,20 @@ export default function ReportsPage() {
       return `"${safeText.replace(/"/g, '""')}"`
     }
     const csvRows = [
+      ['Université d’Études Internationales (UDEI)'],
+      ['Tél: 48-809-772', 'Email: udelformationuniversitaire@gmail.com'],
+      ['Rapport des paiements'],
       ['Période', periodLabel, periodDateLabel],
       ['Faculté', selectedFaculty || 'Toutes les facultés'],
       ['Total payé', periodTotal],
       [],
+      ...(showFacultyChart ? [
+        ['Revenus par faculté'],
+        ['Faculté', 'Revenus de la période'],
+        ...chartFacultyStats.map(stat => [stat.faculty, stat.revenue]),
+        [],
+      ] : []),
+      ['Transactions'],
       ['Date', 'Étudiant', 'Faculté', 'Niveau / Année', 'Montant payé', 'Solde après paiement','Mode de paiement', 'Enregistré par'],
       ...periodPayments.map(payment => [
         new Date(payment.created_at).toLocaleString('fr-FR'),
@@ -353,6 +463,10 @@ export default function ReportsPage() {
         payment.method,
         payment.insertedBy,
       ]),
+      [],
+      ['Détail par faculté'],
+      ['Faculté', 'Étudiants actifs', 'Payés', 'Non payés', 'Revenus de la période'],
+      ...periodFacultyStats.map(stat => [stat.faculty, stat.students, stat.paid, stat.unpaid, stat.revenue]),
     ]
     const csvContent = `\uFEFF${csvRows.map(row => row.map(escapeCsv).join(';')).join('\r\n')}`
     const fileUrl = URL.createObjectURL(new Blob([csvContent], { type: 'text/csv;charset=utf-8' }))
@@ -396,7 +510,7 @@ export default function ReportsPage() {
 
       {reportError && (
         <div role="alert" className="mb-6 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-          Impossible de charger les rapports : {reportError}
+          Erreur du rapport : {reportError}
         </div>
       )}
 
@@ -480,7 +594,7 @@ export default function ReportsPage() {
         <div className="flex flex-col gap-3 border-b border-gray-200 bg-gray-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div>
             <h3 className="font-semibold text-gray-900">Exporter le rapport</h3>
-            <p className="mt-1 text-sm text-gray-600">CSV, PDF et impression incluent le graphique journalier et {periodPayments.length} transaction{periodPayments.length === 1 ? '' : 's'}.</p>
+            <p className="mt-1 text-sm text-gray-600">Le graphique par faculté est inclus uniquement pour les rapports mensuels et les intervalles personnalisés. Le détail par faculté apparaît à la fin de chaque export.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -544,7 +658,7 @@ export default function ReportsPage() {
                 </tr>
               ))}
               {periodPayments.length === 0 && (
-                <tr><td colSpan={7} className="px-5 py-10 text-center text-gray-500">Aucun paiement pour cette sélection</td></tr>
+                <tr><td colSpan={8} className="px-5 py-10 text-center text-gray-500">Aucun paiement pour cette sélection</td></tr>
               )}
             </tbody>
           </table>
@@ -652,7 +766,7 @@ export default function ReportsPage() {
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
                 <th className="px-6 py-4 text-left text-xs font-bold text-gray-600 uppercase">Faculté</th>
-                <th className="px-6 py-4 text-center text-xs font-bold text-gray-600 uppercase">Étudiants</th>
+                <th className="px-6 py-4 text-center text-xs font-bold text-gray-600 uppercase">Étudiants actifs</th>
                 <th className="px-6 py-4 text-center text-xs font-bold text-gray-600 uppercase">Payés</th>
                 <th className="px-6 py-4 text-center text-xs font-bold text-gray-600 uppercase">Non Payés</th>
                 <th className="px-6 py-4 text-right text-xs font-bold text-gray-600 uppercase">Revenus</th>
