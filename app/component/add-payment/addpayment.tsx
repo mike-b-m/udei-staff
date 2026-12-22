@@ -994,7 +994,7 @@ export function Price() {
     setEditingId(null)
     setErrors({})
   }
-
+ 
   const handleEdit = (fac: FacultyPriceExtended) => {
     setFaculty(fac.faculty)
     setPrice(fac.price)

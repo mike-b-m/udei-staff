@@ -102,6 +102,12 @@ const NAV_ITEMS = [
     icon: 'clinic',
     roles: ['admin', 'editor', 'prof', 'administration']
   },
+  {
+    href: '/admin/services-divers',
+    label: 'Services divers',
+    icon: 'payment',
+    roles: ['admin', 'editor', 'administration']
+  },
 ]
 
 const ICON_MAP: Record<string, React.ReactNode> = {
