@@ -100,13 +100,13 @@ const NAV_ITEMS = [
     href: '/admin/clinic',
     label: 'Clinique',
     icon: 'clinic',
-    roles: ['admin', 'editor', 'prof', 'administration']
+    roles: ['admin', 'administration']
   },
   {
     href: '/admin/services-divers',
     label: 'Services divers',
     icon: 'payment',
-    roles: ['admin', 'editor', 'administration']
+    roles: ['admin', 'administration']
   },
 ]
 
