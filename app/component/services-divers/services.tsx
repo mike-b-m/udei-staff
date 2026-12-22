@@ -145,6 +145,27 @@ const formatAmount = (value: unknown) =>
 const formatDate = (value: string) =>
   new Date(value).toLocaleString("fr-HT", { dateStyle: "medium", timeStyle: "short" });
 
+const receiptPrintStyles = `<style>
+  *{box-sizing:border-box}
+  body{font-family:Arial,sans-serif;color:#1f2937;margin:20px}
+  h1{color:#0077B6;font-size:18px;margin:0 0 12px;text-align:center}
+  .logo-section{width:100%;text-align:center}
+  .logo{display:block;width:100%;height:auto;max-height:90px;object-fit:contain}
+  .info{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:15px;font-size:55%}
+  .info>div{flex:1 1 28%;min-width:120px}
+  .contact-info{justify-content:center;align-items:center;border-bottom:1px solid #ddd;padding:10px 0;text-align:center}
+  .center{display:grid;justify-content:center;align-items:center;margin-bottom:15px;text-align:center}
+  table{width:100%;border-collapse:collapse;margin-bottom:20px;font-size:50%}
+  th{background:#0077B6;color:white;padding:12px;text-align:left;font-weight:bold}
+  td{padding:10px;border-bottom:1px solid #ddd}
+  tr:nth-child(even){background:#f9f9f9}
+  .right{text-align:right}
+  .total,.total-row{font-weight:bold;background:#e3f2fd}
+  footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:18px;font-size:55%}
+  @page{margin:10mm}
+  @media print{body{margin:0}}
+</style>`;
+
 const localDateValue = (date: Date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -245,6 +266,14 @@ export default function ServicesDivers() {
   const [serviceToDelete, setServiceToDelete] = useState<DiversService | null>(null);
   const [deletingService, setDeletingService] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [userRole, setUserRole] = useState<string | null>(null);
+  const [roleLoadError, setRoleLoadError] = useState("");
+  const [receiptToDelete, setReceiptToDelete] = useState<ServicesReceipt | null>(null);
+  const [deletingReceipt, setDeletingReceipt] = useState(false);
+  const [receiptDeleteError, setReceiptDeleteError] = useState("");
+  const [repriseReceiptToDelete, setRepriseReceiptToDelete] = useState<RepriseReceipt | null>(null);
+  const [deletingRepriseReceipt, setDeletingRepriseReceipt] = useState(false);
+  const [repriseDeleteError, setRepriseDeleteError] = useState("");
   const [receiptForm, setReceiptForm] = useState<ReceiptForm | null>(null);
   const [receiptError, setReceiptError] = useState("");
   const [savingReceipt, setSavingReceipt] = useState(false);
@@ -360,6 +389,36 @@ export default function ServicesDivers() {
   useEffect(() => {
     void refreshData();
   }, [refreshData]);
+
+  useEffect(() => {
+    let isCurrent = true;
+    const loadUserRole = async () => {
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError) {
+        if (isCurrent) setRoleLoadError(`Impossible de vérifier le rôle du compte : ${userError.message}`);
+        return;
+      }
+      if (!user) {
+        if (isCurrent) setUserRole(null);
+        return;
+      }
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .maybeSingle();
+      if (!isCurrent) return;
+      if (profileError) {
+        setRoleLoadError(`Impossible de vérifier le rôle du compte : ${profileError.message}`);
+        return;
+      }
+      setUserRole(profile?.role ?? null);
+    };
+    void loadUserRole();
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
 
   const validReportCustomRange = Boolean(reportStartDate && reportEndDate && reportStartDate <= reportEndDate);
 
@@ -860,6 +919,54 @@ export default function ServicesDivers() {
     await refreshData();
   };
 
+  const deleteServiceReceipt = async () => {
+    if (!receiptToDelete || userRole !== "admin") return;
+    setDeletingReceipt(true);
+    setReceiptDeleteError("");
+    const { data, error } = await supabase
+      .from("services_receipt")
+      .delete()
+      .eq("id", receiptToDelete.id)
+      .select("id");
+    setDeletingReceipt(false);
+    if (error) {
+      setReceiptDeleteError(`Impossible de supprimer le reçu : ${error.message}`);
+      return;
+    }
+    if (!data?.length) {
+      setReceiptDeleteError("Le reçu n’a pas été supprimé. Vérifiez vos droits ou actualisez la liste.");
+      return;
+    }
+    setReceiptToDelete(null);
+    if (receiptToView?.id === receiptToDelete.id) setReceiptToView(null);
+    setNotice(`Reçu n° ${receiptToDelete.id} supprimé.`);
+    await refreshData();
+  };
+
+  const deleteRepriseReceipt = async () => {
+    if (!repriseReceiptToDelete || userRole !== "admin") return;
+    setDeletingRepriseReceipt(true);
+    setRepriseDeleteError("");
+    const { data, error } = await supabase
+      .from("reprise_receipt")
+      .delete()
+      .eq("id", repriseReceiptToDelete.id)
+      .select("id");
+    setDeletingRepriseReceipt(false);
+    if (error) {
+      setRepriseDeleteError(`Impossible de supprimer le reçu de reprise : ${error.message}`);
+      return;
+    }
+    if (!data?.length) {
+      setRepriseDeleteError("Le reçu n’a pas été supprimé. Vérifiez vos droits ou actualisez la liste.");
+      return;
+    }
+    setRepriseReceiptToDelete(null);
+    if (repriseReceiptToView?.id === repriseReceiptToDelete.id) setRepriseReceiptToView(null);
+    setNotice(`Reçu de reprise n° ${repriseReceiptToDelete.id} supprimé.`);
+    await refreshData();
+  };
+
   const saveReceipt = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!receiptForm || !selectedService) {
@@ -1114,7 +1221,7 @@ export default function ServicesDivers() {
       '"': "&quot;",
       "'": "&#39;",
     })[character] ?? character);
-    const printWindow = window.open("", "_blank", "width=800,height=900");
+    const printWindow = window.open("", "_blank", "width=600,height=700");
     if (!printWindow) {
       setNotice("Autorisez les fenêtres contextuelles pour imprimer le reçu.");
       return;
@@ -1133,21 +1240,29 @@ export default function ServicesDivers() {
       : `<tr><td>${escapeHtml(receipt.service_name || "Service")}</td><td class="right">${formatAmount(subtotal)} HT</td></tr>
         <tr><td>Réduction</td><td class="right">− ${formatAmount(discount)} HT</td></tr>
         <tr class="total"><td>Total net</td><td class="right">${formatAmount(netAmount)} HT</td></tr>`;
-    printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu n° ${escapeHtml(receipt.id)}</title>
-      <style>body{font:15px Arial,sans-serif;color:#172033;max-width:720px;margin:40px auto;padding:24px}
-      header{text-align:center;border-bottom:1px solid #dbe2ea;padding-bottom:20px}header img{height:72px;object-fit:contain}
-      .contact{font-size:12px;line-height:1.6;margin-top:8px}h1{font-size:24px;margin:12px 0 4px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:24px 0}
-      .box{background:#f6f8fb;border-radius:10px;padding:16px}.label{color:#64748b;font-size:12px;text-transform:uppercase}
-      .value{font-weight:600;margin-top:5px}table{width:100%;border-collapse:collapse;margin:20px 0}td{padding:12px 8px;border-bottom:1px solid #e2e8f0}
-      .right{text-align:right}.total{font-size:18px;font-weight:700}footer{margin-top:28px;color:#64748b;font-size:12px;text-align:center}
-      @media print{body{margin:0 auto;padding:16px}}</style></head><body>
-      <header><img src="${window.location.origin}/image/h.png" alt="UDEI"><div class="contact">#5 Village Zao, Maïs Gâté 13 (Bloc Gérald bataille) Port-au-Prince HAITI<br>+(509) 40 03 4090 / +(509) 48 80 9772</div><h1>Reçu — Services divers</h1><p>N° ${escapeHtml(receipt.id)}</p></header>
-      <div class="meta"><div class="box"><div class="label">Étudiant</div><div class="value">${escapeHtml(receipt.student_name || "Non renseigné")}</div>
-      <div class="label" style="margin-top:12px">Faculté</div><div class="value">${escapeHtml(receipt.faculty || "—")}</div>
-      <div class="label" style="margin-top:12px">Année d’études</div><div class="value">${escapeHtml(receipt.study_year || "—")}</div></div>
-      <div class="box"><div class="label">Date</div><div class="value">${escapeHtml(formatDate(receipt.created_at))}</div></div></div>
-      <table><tbody>${receiptAmounts}</tbody></table>
-      <footer><p>N.B: le montant n'est pas remboursable en aucun cas</p><p>Émis par: ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</p></footer><script>window.addEventListener("load",()=>window.print())</script></body></html>`);
+    const priceText = hasDualCurrency
+      ? `${formatAmount(receipt.amount_htg)} HTG / ${formatAmount(receipt.amount_usd)} USD`
+      : `${formatAmount(netAmount)} HT`;
+    const balanceText = hasDualCurrency
+      ? `${formatAmount(receipt.balance_htg)} HTG / ${formatAmount(receipt.balance_usd)} USD`
+      : "0.00 HT";
+    printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu n° ${escapeHtml(receipt.id)}</title>${receiptPrintStyles}</head><body>
+      <div class="logo-section"><img src="${window.location.origin}/image/h.png" alt="UDEI Logo" class="logo"></div>
+      <div class="info contact-info">
+      <div><div>#5 Village Zao, Maïs Gâté 13 (Bloc Gérald bataille) Port-au-Prince HAITI</div>
+      <div>+(509) 40 03 4090 / +(509) 48809772</div></div></div>
+      <div class="info">
+        <div style="font-size:140%"><strong>Étudiant:</strong> ${escapeHtml(receipt.student_name || "Non renseigné")}</div>
+        <div><strong>Faculté:</strong> ${escapeHtml(receipt.faculty || "—")}</div>
+        <div><strong>Année:</strong> ${escapeHtml(receipt.study_year || "—")}</div>
+        <div><strong>Prix net:</strong> ${escapeHtml(priceText)}</div>
+        <div><strong>Solde:</strong> ${escapeHtml(balanceText)}</div>
+        <div><strong>Date:</strong> ${escapeHtml(formatDate(receipt.created_at))}</div>
+      </div>
+      <div class="center"><h4>Reçu — Services divers · N° ${escapeHtml(receipt.id)}</h4></div>
+      <table class="payment-table"><thead><tr><th>Service / détail</th><th class="right">Montant</th></tr></thead><tbody>${receiptAmounts}</tbody></table>
+      <footer><div><strong>N.B:</strong> le montant n'est pas remboursable en aucun cas</div><div class="right"><strong>Émis par:</strong> ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</div></footer>
+      <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
   };
 
@@ -1159,28 +1274,29 @@ export default function ServicesDivers() {
       '"': "&quot;",
       "'": "&#39;",
     })[character] ?? character);
-    const printWindow = window.open("", "_blank", "width=800,height=900");
+    const printWindow = window.open("", "_blank", "width=600,height=700");
     if (!printWindow) {
       setNotice("Autorisez les fenêtres contextuelles pour imprimer le reçu.");
       return;
     }
 
-    printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu de reprise n° ${escapeHtml(receipt.id)}</title>
-      <style>body{font:15px Arial,sans-serif;color:#172033;max-width:720px;margin:40px auto;padding:24px}
-      header{text-align:center;border-bottom:1px solid #dbe2ea;padding-bottom:20px}header img{height:72px;object-fit:contain}
-      .contact{font-size:12px;line-height:1.6;margin-top:8px}h1{font-size:24px;margin:12px 0 4px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:24px 0}
-      .box{background:#f6f8fb;border-radius:10px;padding:16px}.label{color:#64748b;font-size:12px;text-transform:uppercase}
-      .value{font-weight:600;margin-top:5px}table{width:100%;border-collapse:collapse;margin:20px 0}
-      td{padding:12px 8px;border-bottom:1px solid #e2e8f0}.right{text-align:right}.total{font-size:18px;font-weight:700}
-      footer{margin-top:28px;color:#64748b;font-size:12px;text-align:center}@media print{body{margin:0 auto;padding:16px}}</style></head><body>
-      <header><img src="${window.location.origin}/image/h.png" alt="UDEI"><div class="contact">#5 Village Zao, Maïs Gâté 13 (Bloc Gérald bataille) Port-au-Prince HAITI<br>+(509) 40 03 4090 / +(509) 48 80 9772</div><h1>Reçu — Reprise</h1><p>N° ${escapeHtml(receipt.id)}</p></header>
-      <div class="grid"><div class="box"><div class="label">Étudiant</div><div class="value">${escapeHtml(receipt.student_name)}</div>
-      <div class="label" style="margin-top:12px">Faculté</div><div class="value">${escapeHtml(receipt.faculty)}</div>
-      <div class="label" style="margin-top:12px">Année d’études</div><div class="value">${escapeHtml(receipt.study_year)}</div></div>
-      <div class="box"><div class="label">Matière</div><div class="value">${escapeHtml(receipt.matiere)}</div>
-      <div class="label" style="margin-top:12px">Date</div><div class="value">${escapeHtml(formatDate(receipt.created_at))}</div></div></div>
-      <table><tbody><tr class="total"><td>Tarif de reprise</td><td class="right">${formatAmount(receipt.amount)} HT</td></tr></tbody></table>
-      <footer><p>N.B: le montant n'est pas remboursable en aucun cas</p><p>Émis par: ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</p></footer><script>window.addEventListener("load",()=>window.print())</script></body></html>`);
+    printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu de reprise n° ${escapeHtml(receipt.id)}</title>${receiptPrintStyles}</head><body>
+      <div class="logo-section"><img src="${window.location.origin}/image/h.png" alt="UDEI Logo" class="logo"></div>
+      <div class="info contact-info">
+      <div><div>#5 Village Zao, Maïs Gâté 13 (Bloc Gérald bataille) Port-au-Prince HAITI</div>
+      <div>+(509) 40 03 4090 / +(509) 48809772</div></div></div>
+      <div class="info">
+        <div style="font-size:140%"><strong>Étudiant:</strong> ${escapeHtml(receipt.student_name)}</div>
+        <div><strong>Faculté:</strong> ${escapeHtml(receipt.faculty)}</div>
+        <div><strong>Année:</strong> ${escapeHtml(receipt.study_year)}</div>
+        <div><strong>Matière:</strong> ${escapeHtml(receipt.matiere)}</div>
+        <div><strong>Prix:</strong> ${formatAmount(receipt.amount)} HT</div>
+        <div><strong>Date:</strong> ${escapeHtml(formatDate(receipt.created_at))}</div>
+      </div>
+      <div class="center"><h6>Reçu — Reprise · N° ${escapeHtml(receipt.id)}</h6></div>
+      <table class="payment-table"><thead><tr><th>Détail</th><th class="right">Montant</th></tr></thead><tbody><tr class="total"><td>Tarif de reprise</td><td class="right">${formatAmount(receipt.amount)} HT</td></tr></tbody></table>
+      <footer><div><strong>N.B:</strong> le montant n'est pas remboursable en aucun cas</div><div><strong>Émis par:</strong> ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</div></footer>
+      <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
   };
 
@@ -1397,6 +1513,7 @@ export default function ServicesDivers() {
           <button type="button" onClick={() => void refreshData()} className="mt-2 font-semibold underline">Réessayer</button>
         </div>
       )}
+      {roleLoadError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{roleLoadError} La suppression des reçus est désactivée.</p>}
 
       {activeTab === "services" ? (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -1800,6 +1917,18 @@ export default function ServicesDivers() {
         </Modal>
       )}
 
+      {receiptToDelete && (
+        <Modal title="Confirmer la suppression du reçu" onClose={() => !deletingReceipt && setReceiptToDelete(null)}>
+          <h2 className="text-xl font-bold text-slate-900">Supprimer le reçu n° {receiptToDelete.id} ?</h2>
+          <p className="mt-2 text-sm text-slate-600">Cette action est définitive. L’historique des paiements associé sera également supprimé.</p>
+          {receiptDeleteError && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{receiptDeleteError}</p>}
+          <div className="mt-6 flex justify-end gap-2">
+            <button type="button" disabled={deletingReceipt} onClick={() => setReceiptToDelete(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Annuler</button>
+            <button type="button" disabled={deletingReceipt || userRole !== "admin"} onClick={() => void deleteServiceReceipt()} className="min-h-11 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">{deletingReceipt ? "Suppression…" : "Confirmer la suppression"}</button>
+          </div>
+        </Modal>
+      )}
+
       {serviceToDelete && (
         <Modal title="Confirmer la suppression" onClose={() => !deletingService && setServiceToDelete(null)}>
           <h2 className="text-xl font-bold text-slate-900">Supprimer ce service ?</h2>
@@ -1808,6 +1937,17 @@ export default function ServicesDivers() {
           <div className="mt-6 flex justify-end gap-2">
             <button type="button" disabled={deletingService} onClick={() => setServiceToDelete(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Annuler</button>
             <button type="button" disabled={deletingService} onClick={() => void deleteService()} className="min-h-11 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">{deletingService ? "Suppression…" : "Confirmer la suppression"}</button>
+          </div>
+        </Modal>
+      )}
+      {repriseReceiptToDelete && (
+        <Modal title="Confirmer la suppression du reçu de reprise" onClose={() => !deletingRepriseReceipt && setRepriseReceiptToDelete(null)}>
+          <h2 className="text-xl font-bold text-slate-900">Supprimer le reçu de reprise n° {repriseReceiptToDelete.id} ?</h2>
+          <p className="mt-2 text-sm text-slate-600">Cette action est définitive.</p>
+          {repriseDeleteError && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{repriseDeleteError}</p>}
+          <div className="mt-6 flex justify-end gap-2">
+            <button type="button" disabled={deletingRepriseReceipt} onClick={() => setRepriseReceiptToDelete(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Annuler</button>
+            <button type="button" disabled={deletingRepriseReceipt || userRole !== "admin"} onClick={() => void deleteRepriseReceipt()} className="min-h-11 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">{deletingRepriseReceipt ? "Suppression…" : "Confirmer la suppression"}</button>
           </div>
         </Modal>
       )}
@@ -1981,6 +2121,7 @@ export default function ServicesDivers() {
             )}
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setReceiptToView(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Fermer</button>
+              {userRole === "admin" && <button type="button" onClick={() => { setReceiptDeleteError(""); setReceiptToDelete(receiptToView); }} className="min-h-11 rounded-lg border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50">Supprimer</button>}
               <button type="button" onClick={() => printReceipt(receiptToView)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Imprimer le reçu</button>
             </div>
           </div>
@@ -2100,6 +2241,7 @@ export default function ServicesDivers() {
             <div className="flex justify-between border-t border-slate-200 pt-4"><span className="font-bold text-slate-900">Prix de reprise</span><span className="text-lg font-bold text-emerald-800">{formatAmount(repriseReceiptToView.amount)} HT</span></div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setRepriseReceiptToView(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Fermer</button>
+              {userRole === "admin" && <button type="button" onClick={() => { setRepriseDeleteError(""); setRepriseReceiptToDelete(repriseReceiptToView); }} className="min-h-11 rounded-lg border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50">Supprimer</button>}
               <button type="button" onClick={() => printRepriseReceipt(repriseReceiptToView)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Imprimer le reçu</button>
             </div>
           </div>
