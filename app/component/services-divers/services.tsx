@@ -89,6 +89,7 @@ type ReceiptForm = {
   externalFaculty: string;
   externalYear: string;
   discount: string;
+  initialPaymentCurrency: "usd" | "htg";
   initialPaymentUsd: string;
   initialPaymentHtg: string;
   confirmExternal: boolean;
@@ -96,6 +97,7 @@ type ReceiptForm = {
 
 type ServicesReceiptPaymentForm = {
   receiptId: number;
+  currency: "usd" | "htg";
   amountUsd: string;
   amountHtg: string;
 };
@@ -136,7 +138,15 @@ type ServicesReceiptPayment = {
   amount_usd: number | string;
   amount_htg: number | string;
   exchange_rate: number | string;
+  payment_currency: "usd" | "htg" | null;
   insert_by: string | null;
+};
+
+type ServicesReportPayment = Pick<
+  ServicesReceiptPayment,
+  "id" | "created_at" | "receipt_id" | "amount_usd" | "amount_htg" | "payment_currency"
+> & {
+  service_name: string | null;
 };
 
 const formatAmount = (value: unknown) =>
@@ -302,6 +312,7 @@ export default function ServicesDivers() {
   const [reportTypeFilter, setReportTypeFilter] = useState<"all" | "services" | "reprise">("all");
   const [reportActivityFilter, setReportActivityFilter] = useState("");
   const [reportRows, setReportRows] = useState<ServicesReportRow[]>([]);
+  const [reportPayments, setReportPayments] = useState<ServicesReportPayment[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
 
@@ -429,6 +440,7 @@ export default function ServicesDivers() {
     const loadReport = async () => {
       if (reportPeriod === "custom" && !validReportCustomRange) {
         setReportRows([]);
+        setReportPayments([]);
         setReportError(reportStartDate && reportEndDate
           ? "La date de début doit précéder ou correspondre à la date de fin."
           : "Sélectionnez une date de début et une date de fin.");
@@ -481,7 +493,45 @@ export default function ServicesDivers() {
           }
         };
 
-        const [serviceReceipts, repriseRows] = await Promise.all([loadServiceReceipts(), loadRepriseReceipts()]);
+        const loadServicePayments = async () => {
+          const rows: ServicesReportPayment[] = [];
+          for (let offset = 0; ; offset += 1000) {
+            const { data, error } = await supabase
+              .from("services_receipt_payments")
+              .select("id, created_at, receipt_id, amount_usd, amount_htg, payment_currency")
+              .gte("created_at", bounds.start.toISOString())
+              .lt("created_at", bounds.end.toISOString())
+              .order("created_at", { ascending: true })
+              .order("id", { ascending: true })
+              .range(offset, offset + 999);
+            if (error) throw error;
+            const page = (data ?? []) as Omit<ServicesReportPayment, "service_name">[];
+            rows.push(...page.map((payment) => ({ ...payment, service_name: null })));
+            if (page.length < 1000) return rows;
+          }
+        };
+
+        const [serviceReceipts, repriseRows, paymentRows] = await Promise.all([
+          loadServiceReceipts(),
+          loadRepriseReceipts(),
+          loadServicePayments(),
+        ]);
+        const paymentServiceNames = new Map<number, string | null>();
+        const paymentReceiptIds = [...new Set(paymentRows.map((payment) => payment.receipt_id))];
+        for (let offset = 0; offset < paymentReceiptIds.length; offset += 1000) {
+          const { data, error } = await supabase
+            .from("services_receipt")
+            .select("id, service_name")
+            .in("id", paymentReceiptIds.slice(offset, offset + 1000));
+          if (error) throw error;
+          for (const receipt of data ?? []) {
+            paymentServiceNames.set(Number(receipt.id), receipt.service_name);
+          }
+        }
+        const servicePaymentRows = paymentRows.map((payment) => ({
+          ...payment,
+          service_name: paymentServiceNames.get(payment.receipt_id) ?? null,
+        }));
         const creatorIds = [...new Set([
           ...serviceReceipts.map((receipt) => receipt.insert_by),
           ...repriseRows.map((receipt) => receipt.insert_by),
@@ -544,10 +594,12 @@ export default function ServicesDivers() {
           setReportRows([...serviceReportRows, ...repriseReportRows].sort(
             (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
           ));
+          setReportPayments(servicePaymentRows);
         }
       } catch (error) {
         if (isCurrent) {
           setReportRows([]);
+          setReportPayments([]);
           setReportError(error instanceof Error ? error.message : "Impossible de charger le rapport.");
         }
       } finally {
@@ -619,9 +671,24 @@ export default function ServicesDivers() {
     (reportTypeFilter === "all" || (reportTypeFilter === "services" ? row.type === "Service divers" : row.type === "Reprise")) &&
     (!reportActivityFilter || row.activity === reportActivityFilter)
   ), [reportRows, reportTypeFilter, reportActivityFilter]);
-  const reportActivities = useMemo(() => [...new Set(reportRows.map((row) => row.activity))].sort((left, right) => left.localeCompare(right)), [reportRows]);
-  const reportTotalHtg = filteredReportRows.reduce((sum, row) => sum + (row.amountHtg ?? row.amount), 0);
-  const reportTotalUsd = filteredReportRows.reduce((sum, row) => sum + (row.amountUsd ?? 0), 0);
+  const reportActivities = useMemo(() => [...new Set([
+    ...reportRows.map((row) => row.activity),
+    ...reportPayments.map((payment) => payment.service_name).filter((name): name is string => Boolean(name)),
+  ])].sort((left, right) => left.localeCompare(right)), [reportRows, reportPayments]);
+  const filteredReportPayments = reportPayments.filter((payment) =>
+    (reportTypeFilter === "all" || reportTypeFilter === "services") &&
+    (!reportActivityFilter || payment.service_name === reportActivityFilter)
+  );
+  const reportPaymentsWithoutCurrency = filteredReportPayments.filter((payment) => payment.payment_currency === null).length;
+  const reportTotalHtg = filteredReportRows
+    .filter((row) => row.type === "Reprise" || !isDualCurrencyService(row.activity))
+    .reduce((sum, row) => sum + (row.amountHtg ?? row.amount), 0) +
+    filteredReportPayments
+      .filter((payment) => payment.payment_currency === "htg")
+      .reduce((sum, payment) => sum + Number(payment.amount_htg || 0), 0);
+  const reportTotalUsd = filteredReportPayments
+    .filter((payment) => payment.payment_currency === "usd")
+    .reduce((sum, payment) => sum + Number(payment.amount_usd || 0), 0);
   const reportBalanceHtg = filteredReportRows.reduce((sum, row) => sum + (row.balanceHtg ?? row.balance), 0);
   const reportBalanceUsd = filteredReportRows.reduce((sum, row) => sum + (row.balanceUsd ?? 0), 0);
   const reportTotalDiscountHtg = filteredReportRows.reduce((sum, row) => sum + (row.discountHtg ?? row.discount), 0);
@@ -721,6 +788,7 @@ export default function ServicesDivers() {
       externalFaculty: "",
       externalYear: "",
       discount: "0",
+      initialPaymentCurrency: "usd",
       initialPaymentUsd: "0",
       initialPaymentHtg: "0",
       confirmExternal: false,
@@ -1066,6 +1134,7 @@ export default function ServicesDivers() {
       p_service_name: selectedService.services,
       p_initial_payment_usd: initialPaymentUsd,
       p_initial_payment_htg: initialPaymentHtg,
+      p_initial_payment_currency: receiptForm.initialPaymentCurrency,
     });
     setSavingReceipt(false);
 
@@ -1116,7 +1185,7 @@ export default function ServicesDivers() {
     setReceiptPaymentsError("");
     const { data, error } = await supabase
       .from("services_receipt_payments")
-      .select("id, created_at, receipt_id, amount_usd, amount_htg, exchange_rate, insert_by")
+      .select("id, created_at, receipt_id, amount_usd, amount_htg, exchange_rate, payment_currency, insert_by")
       .eq("receipt_id", receiptId)
       .order("created_at");
     setReceiptPaymentsLoading(false);
@@ -1140,7 +1209,7 @@ export default function ServicesDivers() {
 
   const openPaymentForm = () => {
     if (!receiptToView || receiptToView.payment_status === "paid") return;
-    setPaymentForm({ receiptId: receiptToView.id, amountUsd: "", amountHtg: "" });
+    setPaymentForm({ receiptId: receiptToView.id, currency: "usd", amountUsd: "", amountHtg: "" });
     setPaymentError("");
   };
 
@@ -1178,6 +1247,7 @@ export default function ServicesDivers() {
       p_receipt_id: receiptToView.id,
       p_amount_usd: amountUsd,
       p_amount_htg: amountHtg,
+      p_payment_currency: paymentForm.currency,
     });
     if (error) {
       setSavingPayment(false);
@@ -1213,7 +1283,7 @@ export default function ServicesDivers() {
     await Promise.all([loadReceiptPayments(updatedReceipt.id), refreshData()]);
   };
 
-  const printReceipt = (receipt: ServicesReceipt) => {
+  const printReceipt = (receipt: ServicesReceipt, payments: ServicesReceiptPayment[] = []) => {
     const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
       "&": "&amp;",
       "<": "&lt;",
@@ -1240,6 +1310,21 @@ export default function ServicesDivers() {
       : `<tr><td>${escapeHtml(receipt.service_name || "Service")}</td><td class="right">${formatAmount(subtotal)} HT</td></tr>
         <tr><td>Réduction</td><td class="right">− ${formatAmount(discount)} HT</td></tr>
         <tr class="total"><td>Total net</td><td class="right">${formatAmount(netAmount)} HT</td></tr>`;
+    const paymentRows = payments.map((payment) => {
+      const currency = payment.payment_currency;
+      const received = currency === "usd"
+        ? `${formatAmount(payment.amount_usd)} USD`
+        : currency === "htg"
+          ? `${formatAmount(payment.amount_htg)} HTG`
+          : `${formatAmount(payment.amount_usd)} USD / ${formatAmount(payment.amount_htg)} HTG`;
+      const equivalent = currency === "usd"
+        ? `${formatAmount(payment.amount_htg)} HTG`
+        : currency === "htg"
+          ? `${formatAmount(payment.amount_usd)} USD`
+          : "Devise non enregistrée";
+      const tenderLabel = currency === "usd" ? "Dollars (USD)" : currency === "htg" ? "Gourdes (HTG)" : "Non précisée";
+      return `<tr><td>${escapeHtml(tenderLabel)}</td><td>${escapeHtml(received)}</td><td>${escapeHtml(equivalent)}</td><td>${escapeHtml(formatDate(payment.created_at))}</td></tr>`;
+    }).join("");
     const priceText = hasDualCurrency
       ? `${formatAmount(receipt.amount_htg)} HTG / ${formatAmount(receipt.amount_usd)} USD`
       : `${formatAmount(netAmount)} HT`;
@@ -1261,6 +1346,7 @@ export default function ServicesDivers() {
       </div>
       <div class="center"><h4>Reçu — Services divers · N° ${escapeHtml(receipt.id)}</h4></div>
       <table class="payment-table"><thead><tr><th>Service / détail</th><th class="right">Montant</th></tr></thead><tbody>${receiptAmounts}</tbody></table>
+      ${hasDualCurrency ? `<h4>Historique des versements</h4><table class="payment-table"><thead><tr><th>Devise reçue</th><th>Montant reçu</th><th>Équivalent</th><th>Date</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="4">Aucun versement enregistré</td></tr>'}</tbody></table>` : ""}
       <footer><div><strong>N.B:</strong> le montant n'est pas remboursable en aucun cas</div><div class="right"><strong>Émis par:</strong> ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</div></footer>
       <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
@@ -1312,6 +1398,21 @@ export default function ServicesDivers() {
     row.balanceUsd !== null && row.balanceHtg !== null
       ? `${formatAmount(row.balanceUsd)} USD / ${formatAmount(row.balanceHtg)} HTG`
       : `${formatAmount(row.balance)} HT`;
+  const reportPaymentCurrencyText = (payment: ServicesReportPayment) =>
+    payment.payment_currency === "usd" ? "Dollars (USD)" :
+      payment.payment_currency === "htg" ? "Gourdes (HTG)" : "Devise non précisée";
+  const reportPaymentAmountText = (payment: ServicesReportPayment) =>
+    payment.payment_currency === "usd"
+      ? `${formatAmount(payment.amount_usd)} USD`
+      : payment.payment_currency === "htg"
+        ? `${formatAmount(payment.amount_htg)} HTG`
+        : `${formatAmount(payment.amount_usd)} USD / ${formatAmount(payment.amount_htg)} HTG`;
+  const reportPaymentEquivalentText = (payment: ServicesReportPayment) =>
+    payment.payment_currency === "usd"
+      ? `${formatAmount(payment.amount_htg)} HTG`
+      : payment.payment_currency === "htg"
+        ? `${formatAmount(payment.amount_usd)} USD`
+        : "Indisponible";
   const reportFileName = `rapport-services-${reportPeriod}-${reportFilenamePeriod}`;
 
   const exportReportExcel = () => {
@@ -1322,11 +1423,13 @@ export default function ServicesDivers() {
         ["Période", `${reportPeriodLabel} : ${reportPeriodText}`],
         ["Type", reportTypeLabel],
         ["Service / matière", reportActivityFilter || "Tous"],
+        ["Note", "Les totaux en USD/HTG suivent la devise choisie et la date du versement; les détails répertorient les reçus émis pendant la période."],
         ["Nombre de reçus", filteredReportRows.length],
-        ["Total encaissé HT / HTG", reportTotalHtg],
-        ["Total encaissé USD", reportTotalUsd],
+        ["Total reçu en Gourdes (HTG)", reportTotalHtg],
+        ["Total reçu en dollars américains (USD)", reportTotalUsd],
         ["Solde restant HT / HTG", reportBalanceHtg],
         ["Solde restant USD", reportBalanceUsd],
+        ["Versements sans devise enregistrée", reportPaymentsWithoutCurrency],
         ["Réductions HT / HTG", reportTotalDiscountHtg],
         ["Réductions USD", reportTotalDiscountUsd],
       ]);
@@ -1352,6 +1455,23 @@ export default function ServicesDivers() {
         "Émis par": row.cashier,
       })));
       XLSX.utils.book_append_sheet(workbook, details, "Détails");
+      const payments = XLSX.utils.json_to_sheet(filteredReportPayments.map((payment) => ({
+        Date: formatDate(payment.created_at),
+        Reçu: payment.receipt_id,
+        Service: payment.service_name || "Service non renseigné",
+        "Devise reçue": reportPaymentCurrencyText(payment),
+        "Montant reçu": payment.payment_currency === "usd"
+          ? Number(payment.amount_usd)
+          : payment.payment_currency === "htg"
+            ? Number(payment.amount_htg)
+            : "",
+        "Montant reçu USD": payment.payment_currency === "usd" ? Number(payment.amount_usd) : "",
+        "Montant reçu HTG": payment.payment_currency === "htg" ? Number(payment.amount_htg) : "",
+        "Équivalent reçu": reportPaymentEquivalentText(payment),
+        "Équivalent USD": payment.payment_currency === "htg" ? Number(payment.amount_usd) : "",
+        "Équivalent HTG": payment.payment_currency === "usd" ? Number(payment.amount_htg) : "",
+      })));
+      XLSX.utils.book_append_sheet(workbook, payments, "Versements");
       XLSX.writeFile(workbook, `${reportFileName}.xlsx`);
     } catch (error) {
       setReportError(error instanceof Error ? error.message : "Impossible de créer le fichier Excel.");
@@ -1383,7 +1503,9 @@ export default function ServicesDivers() {
         y += 5;
         pdf.text(`${reportPeriodLabel} : ${reportPeriodText} | ${reportTypeLabel} | Service/matière : ${reportActivityFilter || "Tous"}`, 12, y);
         y += 4;
-        pdf.text(`Reçus : ${filteredReportRows.length} | Encaissé : ${formatAmount(reportTotalHtg)} HT/HTG + ${formatAmount(reportTotalUsd)} USD | Solde : ${formatAmount(reportBalanceHtg)} HT/HTG + ${formatAmount(reportBalanceUsd)} USD`, 12, y);
+        pdf.text("Totaux selon la devise choisie et la date de versement; détails selon la date d’émission des reçus.", 12, y);
+        y += 4;
+        pdf.text(`Reçus : ${filteredReportRows.length} | Reçu : ${formatAmount(reportTotalHtg)} HT/HTG + ${formatAmount(reportTotalUsd)} USD | Solde : ${formatAmount(reportBalanceHtg)} HT/HTG + ${formatAmount(reportBalanceUsd)} USD | Sans devise : ${reportPaymentsWithoutCurrency}`, 12, y);
         y += 7;
         pdf.setFont("helvetica", "bold");
         pdf.setFontSize(7);
@@ -1421,6 +1543,65 @@ export default function ServicesDivers() {
         pdf.setDrawColor(226, 232, 240);
         pdf.line(12, y - 1.5, pageWidth - 12, y - 1.5);
       });
+      if (filteredReportPayments.length > 0) {
+        const paymentWidths = [36, 20, 68, 35, 50, 60];
+        const paymentColumns = [
+          "Date", "Reçu", "Service", "Devise reçue", "Montant reçu", "Équivalent",
+        ].map((label, index) => ({
+          label,
+          x: 12 + paymentWidths.slice(0, index).reduce((sum, width) => sum + width, 0),
+          width: paymentWidths[index],
+        }));
+        let paymentY = 12;
+        const drawPaymentHeading = () => {
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(11);
+          pdf.text("Versements reçus par devise", 12, paymentY);
+          paymentY += 5;
+          pdf.setFont("helvetica", "normal");
+          pdf.setFontSize(8);
+          pdf.text(
+            `Total reçu en Gourdes : ${formatAmount(reportTotalHtg)} HTG | Total reçu en dollars : ${formatAmount(reportTotalUsd)} USD`,
+            12,
+            paymentY
+          );
+          paymentY += 7;
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(7);
+          pdf.setFillColor(240, 244, 248);
+          pdf.rect(12, paymentY - 4, pageWidth - 24, 7, "F");
+          paymentColumns.forEach((column) => pdf.text(column.label, column.x + 1, paymentY));
+          paymentY += 5;
+          pdf.setFont("helvetica", "normal");
+          pdf.setFontSize(6.5);
+        };
+
+        pdf.addPage();
+        drawPaymentHeading();
+        filteredReportPayments.forEach((payment) => {
+          const values = [
+            formatDate(payment.created_at),
+            `#${payment.receipt_id}`,
+            payment.service_name || "Service non renseigné",
+            reportPaymentCurrencyText(payment),
+            reportPaymentAmountText(payment),
+            reportPaymentEquivalentText(payment),
+          ];
+          const wrapped = values.map((value, index) =>
+            pdf.splitTextToSize(value, paymentColumns[index].width - 2) as string[]
+          );
+          const rowHeight = Math.max(...wrapped.map((lines) => lines.length), 1) * 3.2 + 3;
+          if (paymentY + rowHeight > pageHeight - 10) {
+            pdf.addPage();
+            paymentY = 12;
+            drawPaymentHeading();
+          }
+          wrapped.forEach((lines, index) => pdf.text(lines, paymentColumns[index].x + 1, paymentY));
+          paymentY += rowHeight;
+          pdf.setDrawColor(226, 232, 240);
+          pdf.line(12, paymentY - 1.5, pageWidth - 12, paymentY - 1.5);
+        });
+      }
       pdf.save(`${reportFileName}.pdf`);
     } catch (error) {
       setReportError(error instanceof Error ? error.message : "Impossible de créer le fichier PDF.");
@@ -1441,6 +1622,12 @@ export default function ServicesDivers() {
       <td>${escapeHtml(row.activity)}</td><td class="number">${escapeHtml(reportAmountText(row))}</td>
       <td class="number">${escapeHtml(reportBalanceText(row))}</td><td>${escapeHtml(getPaymentStatusLabel(row.paymentStatus))}</td>
       <td class="number">${escapeHtml(reportDiscountText(row))}</td><td>${escapeHtml(row.cashier)}</td></tr>`).join("");
+    const paymentRows = filteredReportPayments.map((payment) => `<tr>
+      <td>${escapeHtml(formatDate(payment.created_at))}</td><td>#${payment.receipt_id}</td>
+      <td>${escapeHtml(payment.service_name || "Service non renseigné")}</td>
+      <td>${escapeHtml(reportPaymentCurrencyText(payment))}</td>
+      <td class="number">${escapeHtml(reportPaymentAmountText(payment))}</td>
+      <td class="number">${escapeHtml(reportPaymentEquivalentText(payment))}</td></tr>`).join("");
     const printWindow = window.open("", "_blank", "width=1200,height=800");
     if (!printWindow) {
       setReportError("Autorisez les fenêtres contextuelles pour imprimer le rapport.");
@@ -1457,9 +1644,13 @@ export default function ServicesDivers() {
       <div class="contact">#5 Village Zao, Maïs Gâté 13 (Bloc Gérald bataille) Port-au-Prince HAITI<br>+(509) 40 03 4090 / +(509) 48 80 9772</div>
       <h1>Rapport des services divers et reprises</h1><p>${escapeHtml(reportPeriodLabel)} : ${escapeHtml(reportPeriodText)}</p>
       <p>${escapeHtml(reportTypeLabel)} | Service/matière : ${escapeHtml(reportActivityFilter || "Tous")}</p></header>
-      <div class="summary">Reçus : ${filteredReportRows.length} | Encaissé HT/HTG : ${formatAmount(reportTotalHtg)} | Encaissé USD : ${formatAmount(reportTotalUsd)} | Solde HT/HTG : ${formatAmount(reportBalanceHtg)} | Solde USD : ${formatAmount(reportBalanceUsd)} | Réductions HT/HTG : ${formatAmount(reportTotalDiscountHtg)} | Réductions USD : ${formatAmount(reportTotalDiscountUsd)}</div>
+      <div class="summary">Totaux par devise selon la date du versement; détails de reçus selon leur date d’émission.<br>
+      Reçus : ${filteredReportRows.length} | Total reçu en Gourdes (HT/HTG) : ${formatAmount(reportTotalHtg)} | Total reçu en dollars (USD) : ${formatAmount(reportTotalUsd)} | Solde HT/HTG : ${formatAmount(reportBalanceHtg)} | Solde USD : ${formatAmount(reportBalanceUsd)} | Versements sans devise : ${reportPaymentsWithoutCurrency} | Réductions HT/HTG : ${formatAmount(reportTotalDiscountHtg)} | Réductions USD : ${formatAmount(reportTotalDiscountUsd)}</div>
       <table><thead><tr><th>Date</th><th>Reçu</th><th>Catégorie</th><th>Étudiant</th><th>Faculté</th><th>Année</th><th>Service / matière</th><th>Encaissé</th><th>Solde</th><th>Statut</th><th>Réduction</th><th>Émis par</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="12">Aucun reçu pour cette période.</td></tr>'}</tbody></table>
+      <h2>Versements reçus par devise</h2>
+      <table><thead><tr><th>Date du versement</th><th>Reçu</th><th>Service</th><th>Devise reçue</th><th>Montant reçu</th><th>Équivalent</th></tr></thead>
+      <tbody>${paymentRows || '<tr><td colspan="6">Aucun versement dans cette période.</td></tr>'}</tbody></table>
       <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
   };
@@ -1770,7 +1961,7 @@ export default function ServicesDivers() {
             <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">Rapport des services divers et reprises</h2>
-                <p className="mt-1 text-sm text-slate-500">Filtrez les reçus par date, service ou matière, puis exportez le rapport.</p>
+                <p className="mt-1 text-sm text-slate-500">Les totaux USD/HTG suivent la devise choisie et la date de chaque versement. Le tableau liste les reçus émis pendant la période.</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={printReport} disabled={reportLoading || Boolean(reportError)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Imprimer</button>
@@ -1825,12 +2016,17 @@ export default function ServicesDivers() {
           {reportError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{reportError}</p>}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Reçus</p><p className="mt-1 text-2xl font-bold text-slate-900">{filteredReportRows.length}</p></div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Encaissé HT / HTG</p><p className="mt-1 text-xl font-bold text-slate-900">{formatAmount(reportTotalHtg)}</p></div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Encaissé USD</p><p className="mt-1 text-xl font-bold text-slate-900">{formatAmount(reportTotalUsd)}</p></div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Total reçu en Gourdes (HTG)</p><p className="mt-1 text-xl font-bold text-slate-900">{formatAmount(reportTotalHtg)}</p></div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Total reçu en dollars (USD)</p><p className="mt-1 text-xl font-bold text-slate-900">{formatAmount(reportTotalUsd)}</p></div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-amber-800">Solde restant HT / HTG</p><p className="mt-1 text-xl font-bold text-amber-900">{formatAmount(reportBalanceHtg)}</p></div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-amber-800">Solde restant USD</p><p className="mt-1 text-xl font-bold text-amber-900">{formatAmount(reportBalanceUsd)}</p></div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">Période</p><p className="mt-1 font-semibold text-slate-900">{reportPeriodText}</p></div>
           </div>
+          {reportPaymentsWithoutCurrency > 0 && (
+            <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              {reportPaymentsWithoutCurrency} ancien(s) versement(s) n’ont pas de devise enregistrée et ne sont pas inclus dans les totaux USD/HTG.
+            </p>
+          )}
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             {reportLoading ? (
@@ -1867,6 +2063,41 @@ export default function ServicesDivers() {
               </div>
             )}
           </div>
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-200 p-4 sm:p-5">
+              <h3 className="font-semibold text-slate-900">Versements reçus par devise</h3>
+              <p className="mt-1 text-sm text-slate-500">Chaque versement est compté dans sa devise d’origine; l’équivalent est indiqué séparément.</p>
+            </div>
+            {reportLoading ? (
+              <p role="status" className="p-6 text-sm text-slate-500">Chargement des versements…</p>
+            ) : filteredReportPayments.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">Aucun versement de service pour cette période et ces filtres.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[52rem] text-left text-sm">
+                  <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Date</th><th className="px-4 py-3">Reçu</th>
+                      <th className="px-4 py-3">Service</th><th className="px-4 py-3">Devise reçue</th>
+                      <th className="px-4 py-3 text-right">Montant reçu</th><th className="px-4 py-3 text-right">Équivalent</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredReportPayments.map((payment) => (
+                      <tr key={`${payment.receipt_id}-${payment.id}`} className="hover:bg-slate-50/70">
+                        <td className="whitespace-nowrap px-4 py-3 text-slate-600">{formatDate(payment.created_at)}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">#{payment.receipt_id}</td>
+                        <td className="px-4 py-3">{payment.service_name || "Service non renseigné"}</td>
+                        <td className="px-4 py-3">{reportPaymentCurrencyText(payment)}</td>
+                        <td className="px-4 py-3 text-right font-semibold">{reportPaymentAmountText(payment)}</td>
+                        <td className="px-4 py-3 text-right">{reportPaymentEquivalentText(payment)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </section>
       )}
 
@@ -2021,18 +2252,37 @@ export default function ServicesDivers() {
               <div className="space-y-3 rounded-xl border border-slate-200 p-4">
                 <div>
                   <p className="text-sm font-semibold text-slate-900">Paiement reçu aujourd’hui (facultatif)</p>
-                  <p className="mt-1 text-xs text-slate-500">Saisissez le paiement en USD ou en HTG. Un reçu peut être créé sans paiement initial.</p>
+                  <p className="mt-1 text-xs text-slate-500">Choisissez la devise du montant remis. L’équivalent sera calculé selon le taux enregistré.</p>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block space-y-1.5 text-sm font-medium text-slate-700">
-                    Payé en USD
-                    <input type="number" min="0" max={Math.max(0, selectedPriceUsd - ((Number(receiptForm.discount) || 0) / selectedExchangeRate))} step="0.0001" value={receiptForm.initialPaymentUsd} onChange={(event) => updateInitialPayment("usd", event.target.value)} className="min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+                    Devise reçue
+                    <select value={receiptForm.initialPaymentCurrency} onChange={(event) => setReceiptForm({ ...receiptForm, initialPaymentCurrency: event.target.value as "usd" | "htg" })} className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3">
+                      <option value="usd">Dollars américains (USD)</option>
+                      <option value="htg">Gourdes (HTG)</option>
+                    </select>
                   </label>
                   <label className="block space-y-1.5 text-sm font-medium text-slate-700">
-                    Payé en HTG
-                    <input type="number" min="0" max={Math.max(0, selectedPriceHtg - (Number(receiptForm.discount) || 0))} step="0.01" value={receiptForm.initialPaymentHtg} onChange={(event) => updateInitialPayment("htg", event.target.value)} className="min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+                    Montant reçu ({receiptForm.initialPaymentCurrency === "usd" ? "USD" : "HTG"})
+                    <input
+                      type="number"
+                      min="0"
+                      max={receiptForm.initialPaymentCurrency === "usd"
+                        ? Math.max(0, selectedPriceUsd - ((Number(receiptForm.discount) || 0) / selectedExchangeRate))
+                        : Math.max(0, selectedPriceHtg - (Number(receiptForm.discount) || 0))}
+                      step={receiptForm.initialPaymentCurrency === "usd" ? "0.0001" : "0.01"}
+                      value={receiptForm.initialPaymentCurrency === "usd" ? receiptForm.initialPaymentUsd : receiptForm.initialPaymentHtg}
+                      onChange={(event) => updateInitialPayment(receiptForm.initialPaymentCurrency, event.target.value)}
+                      className="min-h-11 w-full rounded-lg border border-slate-300 px-3"
+                    />
                   </label>
                 </div>
+                <p className="text-sm text-slate-600">
+                  Équivalent : {receiptForm.initialPaymentCurrency === "usd"
+                    ? `${formatAmount(receiptForm.initialPaymentHtg)} HTG`
+                    : `${formatAmount(receiptForm.initialPaymentUsd)} USD`}
+                  {" "}· Taux : 1 USD = {formatAmount(selectedExchangeRate)} HTG
+                </p>
                 <p className="text-right text-xs text-slate-600">
                   Solde après ce paiement : {formatAmount(Math.max(0, selectedPriceUsd - ((Number(receiptForm.discount) || 0) / selectedExchangeRate) - (Number(receiptForm.initialPaymentUsd) || 0)))} USD · {formatAmount(Math.max(0, selectedPriceHtg - (Number(receiptForm.discount) || 0) - (Number(receiptForm.initialPaymentHtg) || 0)))} HTG
                 </p>
@@ -2086,14 +2336,25 @@ export default function ServicesDivers() {
                   )}
                 </div>
                 {receiptPaymentsLoading ? <p role="status" className="text-sm text-slate-500">Chargement des paiements…</p> : null}
-                {receiptPaymentsError && <p role="alert" className="text-sm text-red-700">{receiptPaymentsError}</p>}
+                {receiptPaymentsError && (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-700">
+                    <span>{receiptPaymentsError}</span>
+                    <button type="button" disabled={receiptPaymentsLoading} onClick={() => void loadReceiptPayments(receiptToView.id)} className="font-semibold underline disabled:opacity-50">Réessayer</button>
+                  </div>
+                )}
                 {!receiptPaymentsLoading && receiptPayments.length === 0 && !receiptPaymentsError && <p className="text-sm text-slate-500">Aucun paiement enregistré.</p>}
                 {receiptPayments.length > 0 && (
                   <div className="divide-y divide-slate-100">
                     {receiptPayments.map((payment) => (
                       <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                         <span className="text-slate-600">{formatDate(payment.created_at)}</span>
-                        <span className="text-right font-medium text-slate-900">{formatAmount(payment.amount_usd)} USD · {formatAmount(payment.amount_htg)} HTG</span>
+                        <span className="text-right font-medium text-slate-900">
+                          {payment.payment_currency === "usd"
+                            ? `${formatAmount(payment.amount_usd)} USD reçus (≈ ${formatAmount(payment.amount_htg)} HTG)`
+                            : payment.payment_currency === "htg"
+                              ? `${formatAmount(payment.amount_htg)} HTG reçues (≈ ${formatAmount(payment.amount_usd)} USD)`
+                              : `${formatAmount(payment.amount_usd)} USD · ${formatAmount(payment.amount_htg)} HTG (devise non enregistrée)`}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -2102,13 +2363,32 @@ export default function ServicesDivers() {
                   <form onSubmit={(event) => void savePayment(event)} className="space-y-3 border-t border-slate-200 pt-3">
                     <p className="text-sm font-semibold text-slate-800">Nouveau paiement</p>
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1 text-sm text-slate-700">Montant USD
-                        <input autoFocus required type="number" min="0" max={receiptToView.balance_usd ?? 0} step="0.0001" value={paymentForm.amountUsd} onChange={(event) => updatePaymentAmount("usd", event.target.value)} className="min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+                      <label className="block space-y-1 text-sm text-slate-700">Devise reçue
+                        <select value={paymentForm.currency} onChange={(event) => setPaymentForm({ ...paymentForm, currency: event.target.value as "usd" | "htg" })} className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3">
+                          <option value="usd">Dollars américains (USD)</option>
+                          <option value="htg">Gourdes (HTG)</option>
+                        </select>
                       </label>
-                      <label className="block space-y-1 text-sm text-slate-700">Montant HTG
-                        <input required type="number" min="0" max={receiptToView.balance_htg ?? 0} step="0.01" value={paymentForm.amountHtg} onChange={(event) => updatePaymentAmount("htg", event.target.value)} className="min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+                      <label className="block space-y-1 text-sm text-slate-700">Montant reçu ({paymentForm.currency === "usd" ? "USD" : "HTG"})
+                        <input
+                          autoFocus
+                          required
+                          type="number"
+                          min="0"
+                          max={paymentForm.currency === "usd" ? receiptToView.balance_usd ?? 0 : receiptToView.balance_htg ?? 0}
+                          step={paymentForm.currency === "usd" ? "0.0001" : "0.01"}
+                          value={paymentForm.currency === "usd" ? paymentForm.amountUsd : paymentForm.amountHtg}
+                          onChange={(event) => updatePaymentAmount(paymentForm.currency, event.target.value)}
+                          className="min-h-11 w-full rounded-lg border border-slate-300 px-3"
+                        />
                       </label>
                     </div>
+                    <p className="text-sm text-slate-600">
+                      Équivalent : {paymentForm.currency === "usd"
+                        ? `${formatAmount(paymentForm.amountHtg)} HTG`
+                        : `${formatAmount(paymentForm.amountUsd)} USD`}
+                      {" "}· Taux du reçu : 1 USD = {formatAmount(receiptToView.exchange_rate)} HTG
+                    </p>
                     <p className="text-right text-xs text-slate-500">Solde après paiement : {formatAmount(Math.max(0, Number(receiptToView.balance_usd ?? 0) - (Number(paymentForm.amountUsd) || 0)))} USD · {formatAmount(Math.max(0, Number(receiptToView.balance_htg ?? 0) - (Number(paymentForm.amountHtg) || 0)))} HTG</p>
                     {paymentError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{paymentError}</p>}
                     <div className="flex justify-end gap-2">
@@ -2122,7 +2402,9 @@ export default function ServicesDivers() {
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setReceiptToView(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Fermer</button>
               {userRole === "admin" && <button type="button" onClick={() => { setReceiptDeleteError(""); setReceiptToDelete(receiptToView); }} className="min-h-11 rounded-lg border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50">Supprimer</button>}
-              <button type="button" onClick={() => printReceipt(receiptToView)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Imprimer le reçu</button>
+              <button type="button" disabled={(receiptPaymentsLoading || Boolean(receiptPaymentsError)) && receiptToView.amount_usd !== null} onClick={() => printReceipt(receiptToView, receiptPayments)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+                {receiptPaymentsLoading && receiptToView.amount_usd !== null ? "Chargement des versements…" : receiptPaymentsError && receiptToView.amount_usd !== null ? "Historique indisponible" : "Imprimer le reçu"}
+              </button>
             </div>
           </div>
         </Modal>
