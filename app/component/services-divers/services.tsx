@@ -65,6 +65,13 @@ type RepriseReceipt = {
   cashier_name?: string | null;
 };
 
+type RepriseReceiptItem = {
+  id: number;
+  receipt_id: number;
+  matiere: string;
+  amount: number | string;
+};
+
 type CourseCatalogEntry = {
   courses: string | null;
   faculty: string | null;
@@ -106,8 +113,9 @@ const SERVICES_RECEIPT_SELECT =
   "id, created_at, student_id, student_name, faculty, study_year, amount, discount, amount_usd, amount_htg, discount_usd, discount_htg, exchange_rate, paid_usd, paid_htg, balance_usd, balance_htg, payment_status, service_name, insert_by";
 
 type RepriseForm = {
+  receiptId?: number;
   studentId: string;
-  matiere: string;
+  matieres: string[];
 };
 
 type ServicesReportRow = {
@@ -147,6 +155,17 @@ type ServicesReportPayment = Pick<
   "id" | "created_at" | "receipt_id" | "amount_usd" | "amount_htg" | "payment_currency"
 > & {
   service_name: string | null;
+};
+
+type RepriseReportItem = {
+  receipt_id: number;
+  created_at: string;
+  student_name: string;
+  faculty: string;
+  study_year: string;
+  matiere: string;
+  amount: number;
+  cashier: string;
 };
 
 const formatAmount = (value: unknown) =>
@@ -301,6 +320,9 @@ export default function ServicesDivers() {
   const [repriseError, setRepriseError] = useState("");
   const [savingReprise, setSavingReprise] = useState(false);
   const [repriseReceiptToView, setRepriseReceiptToView] = useState<RepriseReceipt | null>(null);
+  const [repriseReceiptItems, setRepriseReceiptItems] = useState<RepriseReceiptItem[]>([]);
+  const [repriseItemsLoading, setRepriseItemsLoading] = useState(false);
+  const [repriseItemsError, setRepriseItemsError] = useState("");
   const [editingReprisePrice, setEditingReprisePrice] = useState(false);
   const [reprisePriceDraft, setReprisePriceDraft] = useState("");
   const [reprisePriceError, setReprisePriceError] = useState("");
@@ -313,6 +335,7 @@ export default function ServicesDivers() {
   const [reportActivityFilter, setReportActivityFilter] = useState("");
   const [reportRows, setReportRows] = useState<ServicesReportRow[]>([]);
   const [reportPayments, setReportPayments] = useState<ServicesReportPayment[]>([]);
+  const [reportRepriseItems, setReportRepriseItems] = useState<RepriseReportItem[]>([]);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
 
@@ -441,6 +464,7 @@ export default function ServicesDivers() {
       if (reportPeriod === "custom" && !validReportCustomRange) {
         setReportRows([]);
         setReportPayments([]);
+        setReportRepriseItems([]);
         setReportError(reportStartDate && reportEndDate
           ? "La date de début doit précéder ou correspondre à la date de fin."
           : "Sélectionnez une date de début et une date de fin.");
@@ -516,6 +540,23 @@ export default function ServicesDivers() {
           loadRepriseReceipts(),
           loadServicePayments(),
         ]);
+        const repriseReceiptIds = repriseRows.map((receipt) => receipt.id);
+        const repriseItems: RepriseReceiptItem[] = [];
+        for (let offset = 0; offset < repriseReceiptIds.length; offset += 1000) {
+          const { data, error } = await supabase
+            .from("reprise_receipt_items")
+            .select("id, receipt_id, matiere, amount")
+            .in("receipt_id", repriseReceiptIds.slice(offset, offset + 1000))
+            .order("id");
+          if (error) throw error;
+          repriseItems.push(...(data ?? []) as RepriseReceiptItem[]);
+        }
+        const repriseItemsByReceipt = new Map<number, RepriseReceiptItem[]>();
+        for (const item of repriseItems) {
+          const items = repriseItemsByReceipt.get(item.receipt_id) ?? [];
+          items.push(item);
+          repriseItemsByReceipt.set(item.receipt_id, items);
+        }
         const paymentServiceNames = new Map<number, string | null>();
         const paymentReceiptIds = [...new Set(paymentRows.map((payment) => payment.receipt_id))];
         for (let offset = 0; offset < paymentReceiptIds.length; offset += 1000) {
@@ -589,17 +630,42 @@ export default function ServicesDivers() {
           paymentStatus: "paid",
           cashier: receipt.insert_by ? cashierNames.get(receipt.insert_by) ?? receipt.insert_by : "Non renseigné",
         }));
+        const repriseCashiers = new Map(repriseRows.map((receipt) => [
+          receipt.id,
+          receipt.insert_by ? cashierNames.get(receipt.insert_by) ?? receipt.insert_by : "Non renseigné",
+        ]));
+        const repriseReportItems: RepriseReportItem[] = repriseRows.flatMap((receipt) => {
+          const items = repriseItemsByReceipt.get(receipt.id);
+          const fallbackItems = items?.length ? items : [{
+            id: 0,
+            receipt_id: receipt.id,
+            matiere: receipt.matiere,
+            amount: receipt.amount,
+          }];
+          return fallbackItems.map((item) => ({
+            receipt_id: receipt.id,
+            created_at: receipt.created_at,
+            student_name: receipt.student_name || "Nom non renseigné",
+            faculty: receipt.faculty || "—",
+            study_year: String(receipt.study_year ?? "—"),
+            matiere: item.matiere,
+            amount: Number(item.amount) || 0,
+            cashier: repriseCashiers.get(receipt.id) ?? "Non renseigné",
+          }));
+        });
 
         if (isCurrent) {
           setReportRows([...serviceReportRows, ...repriseReportRows].sort(
             (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
           ));
           setReportPayments(servicePaymentRows);
+          setReportRepriseItems(repriseReportItems);
         }
       } catch (error) {
         if (isCurrent) {
           setReportRows([]);
           setReportPayments([]);
+          setReportRepriseItems([]);
           setReportError(error instanceof Error ? error.message : "Impossible de charger le rapport.");
         }
       } finally {
@@ -669,20 +735,34 @@ export default function ServicesDivers() {
   }, [students, repriseStudentSearch]);
   const filteredReportRows = useMemo(() => reportRows.filter((row) =>
     (reportTypeFilter === "all" || (reportTypeFilter === "services" ? row.type === "Service divers" : row.type === "Reprise")) &&
-    (!reportActivityFilter || row.activity === reportActivityFilter)
-  ), [reportRows, reportTypeFilter, reportActivityFilter]);
+    (!reportActivityFilter || (
+      row.type === "Service divers"
+        ? row.activity === reportActivityFilter
+        : reportRepriseItems.some((item) => item.receipt_id === row.id && item.matiere === reportActivityFilter)
+    ))
+  ), [reportRows, reportTypeFilter, reportActivityFilter, reportRepriseItems]);
   const reportActivities = useMemo(() => [...new Set([
-    ...reportRows.map((row) => row.activity),
+    ...reportRows.filter((row) => row.type === "Service divers").map((row) => row.activity),
     ...reportPayments.map((payment) => payment.service_name).filter((name): name is string => Boolean(name)),
-  ])].sort((left, right) => left.localeCompare(right)), [reportRows, reportPayments]);
+    ...reportRepriseItems.map((item) => item.matiere),
+  ])].sort((left, right) => left.localeCompare(right)), [reportRows, reportPayments, reportRepriseItems]);
+  const filteredReportRepriseItems = reportRepriseItems.filter((item) =>
+    reportTypeFilter === "all" || reportTypeFilter === "reprise"
+  ).filter((item) => !reportActivityFilter || item.matiere === reportActivityFilter);
+  const repriseReceiptTotals = new Map(
+    filteredReportRows
+      .filter((row) => row.type === "Reprise")
+      .map((row) => [row.id, row.amount])
+  );
   const filteredReportPayments = reportPayments.filter((payment) =>
     (reportTypeFilter === "all" || reportTypeFilter === "services") &&
     (!reportActivityFilter || payment.service_name === reportActivityFilter)
   );
   const reportPaymentsWithoutCurrency = filteredReportPayments.filter((payment) => payment.payment_currency === null).length;
   const reportTotalHtg = filteredReportRows
-    .filter((row) => row.type === "Reprise" || !isDualCurrencyService(row.activity))
+    .filter((row) => row.type === "Service divers" && !isDualCurrencyService(row.activity))
     .reduce((sum, row) => sum + (row.amountHtg ?? row.amount), 0) +
+    filteredReportRepriseItems.reduce((sum, item) => sum + item.amount, 0) +
     filteredReportPayments
       .filter((payment) => payment.payment_currency === "htg")
       .reduce((sum, payment) => sum + Number(payment.amount_htg || 0), 0);
@@ -799,7 +879,7 @@ export default function ServicesDivers() {
     setRepriseError("");
     setRepriseStudentSearch("");
     setMatiereSearch("");
-    setRepriseForm({ studentId: "", matiere: "" });
+    setRepriseForm({ studentId: "", matieres: [] });
   };
 
   const saveExchangeRate = async (event: FormEvent<HTMLFormElement>) => {
@@ -850,38 +930,64 @@ export default function ServicesDivers() {
 
   const saveRepriseReceipt = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!repriseForm || !selectedRepriseStudent || !reprisePrice || !repriseForm.matiere) {
-      setRepriseError("Choisissez un étudiant et une matière, et configurez le tarif de reprise.");
+    if (
+      !repriseForm ||
+      !selectedRepriseStudent?.faculty ||
+      !selectedRepriseStudent.study_year ||
+      !reprisePrice ||
+      repriseForm.matieres.length === 0
+    ) {
+      setRepriseError("Choisissez un étudiant et au moins une matière, et configurez le tarif de reprise.");
       return;
     }
 
-    if (!repriseSubjects.includes(repriseForm.matiere)) {
-      setRepriseError("La matière sélectionnée ne correspond pas à la faculté et à l’année de cet étudiant.");
+    const matieres = [...new Set(repriseForm.matieres.map((matiere) => matiere.trim()).filter(Boolean))];
+    if (matieres.length !== repriseForm.matieres.length || matieres.some((matiere) => !repriseSubjects.includes(matiere))) {
+      setRepriseError("Une ou plusieurs matières sélectionnées ne sont plus disponibles dans le catalogue.");
       return;
     }
 
     setSavingReprise(true);
     setRepriseError("");
-    const { data, error } = await supabase
-      .from("reprise_receipt")
-      .insert({
-        student_id: selectedRepriseStudent.id,
-        student_name: getStudentName(selectedRepriseStudent),
-        faculty: selectedRepriseStudent.faculty,
-        study_year: selectedRepriseStudent.study_year,
-        matiere: repriseForm.matiere,
-        amount: reprisePrice,
-      })
-      .select("id, created_at, student_id, student_name, faculty, study_year, matiere, amount, insert_by")
-      .single();
+    const rpcName = repriseForm.receiptId ? "update_reprise_receipt" : "create_reprise_receipt";
+    const rpcArgs = repriseForm.receiptId
+      ? {
+          p_receipt_id: repriseForm.receiptId,
+          p_student_id: selectedRepriseStudent.id,
+          p_student_name: getStudentName(selectedRepriseStudent),
+          p_faculty: selectedRepriseStudent.faculty,
+          p_study_year: selectedRepriseStudent.study_year,
+          p_subjects: matieres,
+          p_unit_price: reprisePrice,
+        }
+      : {
+          p_student_id: selectedRepriseStudent.id,
+          p_student_name: getStudentName(selectedRepriseStudent),
+          p_faculty: selectedRepriseStudent.faculty,
+          p_study_year: selectedRepriseStudent.study_year,
+          p_subjects: matieres,
+          p_unit_price: reprisePrice,
+        };
+    const { data: receiptIdResult, error } = await supabase.rpc(rpcName, rpcArgs);
     setSavingReprise(false);
 
     if (error) {
       setRepriseError(`Impossible d’enregistrer le reçu de reprise : ${error.message}`);
       return;
     }
-    if (!data) {
-      setRepriseError("Le reçu de reprise n’a pas été renvoyé par la base de données.");
+    const receiptId = Number(receiptIdResult);
+    if (!Number.isSafeInteger(receiptId) || receiptId <= 0) {
+      setRepriseError("Le reçu de reprise a été enregistré, mais la base n’a pas renvoyé un identifiant valide.");
+      return;
+    }
+    const { data, error: receiptError } = await supabase
+      .from("reprise_receipt")
+      .select("id, created_at, student_id, student_name, faculty, study_year, matiere, amount, insert_by")
+      .eq("id", receiptId)
+      .single();
+    if (receiptError || !data) {
+      setRepriseError(`Reçu enregistré, mais impossible de le charger : ${receiptError?.message ?? "données absentes"}`);
+      await refreshData();
       return;
     }
 
@@ -902,9 +1008,46 @@ export default function ServicesDivers() {
     }
 
     setRepriseForm(null);
-    setRepriseReceiptToView({ ...receipt, cashier_name: cashierName });
-    setNotice(`Reçu de reprise n° ${receipt.id} enregistré.`);
-    await refreshData();
+    setNotice(repriseForm.receiptId ? `Reçu de reprise n° ${receipt.id} modifié.` : `Reçu de reprise n° ${receipt.id} enregistré.`);
+    await Promise.all([refreshData(), openRepriseReceiptDetails({ ...receipt, cashier_name: cashierName })]);
+  };
+
+  const loadRepriseReceiptItems = async (receiptId: number) => {
+    setRepriseItemsLoading(true);
+    setRepriseItemsError("");
+    const { data, error } = await supabase
+      .from("reprise_receipt_items")
+      .select("id, receipt_id, matiere, amount")
+      .eq("receipt_id", receiptId)
+      .order("id");
+    setRepriseItemsLoading(false);
+    if (error) {
+      setRepriseItemsError(`Impossible de charger les matières du reçu : ${error.message}`);
+      return null;
+    }
+    const items = (data ?? []) as RepriseReceiptItem[];
+    setRepriseReceiptItems(items);
+    return items;
+  };
+
+  const openRepriseReceiptDetails = async (receipt: RepriseReceipt) => {
+    setRepriseReceiptToView(receipt);
+    setRepriseReceiptItems([]);
+    setRepriseItemsError("");
+    return loadRepriseReceiptItems(receipt.id);
+  };
+
+  const openEditRepriseReceipt = () => {
+    if (userRole !== "admin" || !repriseReceiptToView || repriseItemsLoading || repriseItemsError) return;
+    setRepriseError("");
+    setRepriseStudentSearch("");
+    setMatiereSearch("");
+    setRepriseForm({
+      receiptId: repriseReceiptToView.id,
+      studentId: String(repriseReceiptToView.student_id),
+      matieres: repriseReceiptItems.map((item) => item.matiere),
+    });
+    setRepriseReceiptToView(null);
   };
 
   const saveService = async (event: FormEvent<HTMLFormElement>) => {
@@ -1352,7 +1495,7 @@ export default function ServicesDivers() {
     printWindow.document.close();
   };
 
-  const printRepriseReceipt = (receipt: RepriseReceipt) => {
+  const printRepriseReceipt = (receipt: RepriseReceipt, items: RepriseReceiptItem[]) => {
     const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
       "&": "&amp;",
       "<": "&lt;",
@@ -1366,6 +1509,17 @@ export default function ServicesDivers() {
       return;
     }
 
+    const receiptSubjects = items.length > 0
+      ? items
+      : [{
+          id: 1,
+          receipt_id: receipt.id,
+          matiere: receipt.matiere,
+          amount: receipt.amount,
+        }];
+    const subjectRows = receiptSubjects.map((item) =>
+      `<tr><td>${escapeHtml(item.matiere)}</td><td class="right">${formatAmount(item.amount)} HT</td></tr>`
+    ).join("");
     printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu de reprise n° ${escapeHtml(receipt.id)}</title>${receiptPrintStyles}</head><body>
       <div class="logo-section"><img src="${window.location.origin}/image/h.png" alt="UDEI Logo" class="logo"></div>
       <div class="info contact-info">
@@ -1375,12 +1529,12 @@ export default function ServicesDivers() {
         <div style="font-size:140%"><strong>Étudiant:</strong> ${escapeHtml(receipt.student_name)}</div>
         <div><strong>Faculté:</strong> ${escapeHtml(receipt.faculty)}</div>
         <div><strong>Année:</strong> ${escapeHtml(receipt.study_year)}</div>
-        <div><strong>Matière:</strong> ${escapeHtml(receipt.matiere)}</div>
+        <div><strong>Nombre de matières:</strong> ${receiptSubjects.length}</div>
         <div><strong>Prix:</strong> ${formatAmount(receipt.amount)} HT</div>
         <div><strong>Date:</strong> ${escapeHtml(formatDate(receipt.created_at))}</div>
       </div>
-      <div class="center"><h6>Reçu — Reprise · N° ${escapeHtml(receipt.id)}</h6></div>
-      <table class="payment-table"><thead><tr><th>Détail</th><th class="right">Montant</th></tr></thead><tbody><tr class="total"><td>Tarif de reprise</td><td class="right">${formatAmount(receipt.amount)} HT</td></tr></tbody></table>
+      <div class="center"><h4>Reçu — Reprise · N° ${escapeHtml(receipt.id)}</h4></div>
+      <table class="payment-table"><thead><tr><th>Matière</th><th class="right">Prix</th></tr></thead><tbody>${subjectRows}<tr class="total"><td>Total (${receiptSubjects.length} matière(s))</td><td class="right">${formatAmount(receipt.amount)} HT</td></tr></tbody></table>
       <footer><div><strong>N.B:</strong> le montant n'est pas remboursable en aucun cas</div><div><strong>Émis par:</strong> ${escapeHtml(receipt.cashier_name || receipt.insert_by || "—")}</div></footer>
       <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
@@ -1455,6 +1609,18 @@ export default function ServicesDivers() {
         "Émis par": row.cashier,
       })));
       XLSX.utils.book_append_sheet(workbook, details, "Détails");
+      const repriseSubjects = XLSX.utils.json_to_sheet(filteredReportRepriseItems.map((item) => ({
+        Date: formatDate(item.created_at),
+        Reçu: item.receipt_id,
+        Étudiant: item.student_name,
+        Faculté: item.faculty,
+        "Année d’études": item.study_year,
+        Matière: item.matiere,
+        "Prix de la matière (HT)": item.amount,
+        "Total du reçu (HT)": repriseReceiptTotals.get(item.receipt_id) ?? "",
+        "Émis par": item.cashier,
+      })));
+      XLSX.utils.book_append_sheet(workbook, repriseSubjects, "Matières reprise");
       const payments = XLSX.utils.json_to_sheet(filteredReportPayments.map((payment) => ({
         Date: formatDate(payment.created_at),
         Reçu: payment.receipt_id,
@@ -1602,6 +1768,62 @@ export default function ServicesDivers() {
           pdf.line(12, paymentY - 1.5, pageWidth - 12, paymentY - 1.5);
         });
       }
+      if (filteredReportRepriseItems.length > 0) {
+        const subjectWidths = [22, 13, 38, 28, 16, 55, 25, 25, 29];
+        const subjectColumns = [
+          "Date", "Reçu", "Étudiant", "Faculté", "Année", "Matière",
+          "Prix matière (HT)", "Total reçu (HT)", "Émis par",
+        ].map((label, index) => ({
+          label,
+          x: 12 + subjectWidths.slice(0, index).reduce((sum, width) => sum + width, 0),
+          width: subjectWidths[index],
+        }));
+        let subjectY = 12;
+        const drawSubjectHeading = () => {
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(11);
+          pdf.text("Détail des matières des reçus de reprise", 12, subjectY);
+          subjectY += 6;
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(7);
+          pdf.setFillColor(240, 244, 248);
+          pdf.rect(12, subjectY - 4, pageWidth - 24, 7, "F");
+          subjectColumns.forEach((column) => pdf.text(column.label, column.x + 1, subjectY));
+          subjectY += 5;
+          pdf.setFont("helvetica", "normal");
+          pdf.setFontSize(6.5);
+        };
+
+        pdf.addPage();
+        drawSubjectHeading();
+        filteredReportRepriseItems.forEach((item) => {
+          const receiptTotal = repriseReceiptTotals.get(item.receipt_id) ?? item.amount;
+          const values = [
+            formatDate(item.created_at),
+            `#${item.receipt_id}`,
+            item.student_name,
+            item.faculty,
+            item.study_year,
+            item.matiere,
+            `${formatAmount(item.amount)} HT`,
+            `${formatAmount(receiptTotal)} HT`,
+            item.cashier,
+          ];
+          const wrapped = values.map((value, index) =>
+            pdf.splitTextToSize(value, subjectColumns[index].width - 2) as string[]
+          );
+          const rowHeight = Math.max(...wrapped.map((lines) => lines.length), 1) * 3.2 + 3;
+          if (subjectY + rowHeight > pageHeight - 10) {
+            pdf.addPage();
+            subjectY = 12;
+            drawSubjectHeading();
+          }
+          wrapped.forEach((lines, index) => pdf.text(lines, subjectColumns[index].x + 1, subjectY));
+          subjectY += rowHeight;
+          pdf.setDrawColor(226, 232, 240);
+          pdf.line(12, subjectY - 1.5, pageWidth - 12, subjectY - 1.5);
+        });
+      }
       pdf.save(`${reportFileName}.pdf`);
     } catch (error) {
       setReportError(error instanceof Error ? error.message : "Impossible de créer le fichier PDF.");
@@ -1628,6 +1850,13 @@ export default function ServicesDivers() {
       <td>${escapeHtml(reportPaymentCurrencyText(payment))}</td>
       <td class="number">${escapeHtml(reportPaymentAmountText(payment))}</td>
       <td class="number">${escapeHtml(reportPaymentEquivalentText(payment))}</td></tr>`).join("");
+    const repriseSubjectRows = filteredReportRepriseItems.map((item) => `<tr>
+      <td>${escapeHtml(formatDate(item.created_at))}</td><td>#${item.receipt_id}</td>
+      <td>${escapeHtml(item.student_name)}</td><td>${escapeHtml(item.faculty)}</td>
+      <td>${escapeHtml(item.study_year)}</td><td>${escapeHtml(item.matiere)}</td>
+      <td class="number">${formatAmount(item.amount)} HT</td>
+      <td class="number">${formatAmount(repriseReceiptTotals.get(item.receipt_id) ?? item.amount)} HT</td>
+      <td>${escapeHtml(item.cashier)}</td></tr>`).join("");
     const printWindow = window.open("", "_blank", "width=1200,height=800");
     if (!printWindow) {
       setReportError("Autorisez les fenêtres contextuelles pour imprimer le rapport.");
@@ -1651,6 +1880,9 @@ export default function ServicesDivers() {
       <h2>Versements reçus par devise</h2>
       <table><thead><tr><th>Date du versement</th><th>Reçu</th><th>Service</th><th>Devise reçue</th><th>Montant reçu</th><th>Équivalent</th></tr></thead>
       <tbody>${paymentRows || '<tr><td colspan="6">Aucun versement dans cette période.</td></tr>'}</tbody></table>
+      <h2>Détail des matières des reçus de reprise</h2>
+      <table><thead><tr><th>Date</th><th>Reçu</th><th>Étudiant</th><th>Faculté</th><th>Année</th><th>Matière</th><th>Prix matière</th><th>Total reçu</th><th>Émis par</th></tr></thead>
+      <tbody>${repriseSubjectRows || '<tr><td colspan="9">Aucune matière de reprise pour cette période.</td></tr>'}</tbody></table>
       <script>window.addEventListener("load",()=>window.print())</script></body></html>`);
     printWindow.document.close();
   };
@@ -1946,7 +2178,7 @@ export default function ServicesDivers() {
                         <td className="px-5 py-4 text-slate-600">{receipt.faculty} · Année {receipt.study_year}</td>
                         <td className="px-5 py-4 text-right font-semibold text-slate-900">{formatAmount(receipt.amount)} HT</td>
                         <td className="px-5 py-4 text-slate-600">{receipt.cashier_name || "—"}</td>
-                        <td className="px-5 py-4 text-right"><button type="button" onClick={() => setRepriseReceiptToView(receipt)} className="min-h-10 rounded-lg border border-emerald-200 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">Voir</button></td>
+                        <td className="px-5 py-4 text-right"><button type="button" onClick={() => void openRepriseReceiptDetails(receipt)} className="min-h-10 rounded-lg border border-emerald-200 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">Voir</button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -2063,6 +2295,44 @@ export default function ServicesDivers() {
               </div>
             )}
           </div>
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-200 p-4 sm:p-5">
+              <h3 className="font-semibold text-slate-900">Détail des matières des reçus de reprise</h3>
+              <p className="mt-1 text-sm text-slate-500">Une ligne par matière, avec son prix et le total du reçu.</p>
+            </div>
+            {reportLoading ? (
+              <p role="status" className="p-6 text-sm text-slate-500">Chargement des matières…</p>
+            ) : filteredReportRepriseItems.length === 0 ? (
+              <p className="p-6 text-sm text-slate-500">Aucune matière de reprise pour cette période et ces filtres.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[68rem] text-left text-sm">
+                  <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Date</th><th className="px-4 py-3">Reçu</th>
+                      <th className="px-4 py-3">Étudiant</th><th className="px-4 py-3">Faculté / année</th>
+                      <th className="px-4 py-3">Matière</th><th className="px-4 py-3 text-right">Prix matière</th>
+                      <th className="px-4 py-3 text-right">Total reçu</th><th className="px-4 py-3">Émis par</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredReportRepriseItems.map((item, index) => (
+                      <tr key={`${item.receipt_id}-${item.matiere}-${index}`} className="hover:bg-slate-50/70">
+                        <td className="whitespace-nowrap px-4 py-3 text-slate-600">{formatDate(item.created_at)}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">#{item.receipt_id}</td>
+                        <td className="px-4 py-3 font-medium">{item.student_name}</td>
+                        <td className="px-4 py-3">{item.faculty} · {item.study_year}</td>
+                        <td className="px-4 py-3">{item.matiere}</td>
+                        <td className="px-4 py-3 text-right font-semibold">{formatAmount(item.amount)} HT</td>
+                        <td className="px-4 py-3 text-right">{formatAmount(repriseReceiptTotals.get(item.receipt_id) ?? item.amount)} HT</td>
+                        <td className="px-4 py-3">{item.cashier}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-200 p-4 sm:p-5">
               <h3 className="font-semibold text-slate-900">Versements reçus par devise</h3>
@@ -2453,11 +2723,11 @@ export default function ServicesDivers() {
       )}
 
       {repriseForm && (
-        <Modal title="Nouveau reçu de reprise" onClose={() => !savingReprise && setRepriseForm(null)}>
+        <Modal title={repriseForm.receiptId ? "Modifier le reçu de reprise" : "Nouveau reçu de reprise"} onClose={() => !savingReprise && setRepriseForm(null)}>
           <form onSubmit={(event) => void saveRepriseReceipt(event)} className="space-y-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-widest text-emerald-700">Reprise</p>
-              <h2 className="mt-1 text-xl font-bold text-slate-900">Créer un reçu de reprise</h2>
+              <h2 className="mt-1 text-xl font-bold text-slate-900">{repriseForm.receiptId ? `Modifier le reçu n° ${repriseForm.receiptId}` : "Créer un reçu de reprise"}</h2>
             </div>
             <label className="block space-y-1.5 text-sm font-medium text-slate-700">
               Rechercher un étudiant par nom complet
@@ -2466,8 +2736,7 @@ export default function ServicesDivers() {
             <label className="block space-y-1.5 text-sm font-medium text-slate-700">
               Étudiant
               <select required value={repriseForm.studentId} onChange={(event) => {
-                setRepriseForm({ studentId: event.target.value, matiere: "" });
-                setMatiereSearch("");
+                setRepriseForm({ ...repriseForm, studentId: event.target.value });
               }} className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3">
                 <option value="">Sélectionner un étudiant</option>
                 {visibleRepriseStudents.map((student) => (
@@ -2487,23 +2756,40 @@ export default function ServicesDivers() {
               Rechercher une matière dans le catalogue complet
               <input type="search" value={matiereSearch} onChange={(event) => setMatiereSearch(event.target.value)} placeholder="Nom de la matière…" className="min-h-11 w-full rounded-lg border border-slate-300 px-3" />
             </label>
-            <label className="block space-y-1.5 text-sm font-medium text-slate-700">
-              Matière
-              <select required value={repriseForm.matiere} onChange={(event) => setRepriseForm({ ...repriseForm, matiere: event.target.value })} disabled={visibleRepriseSubjects.length === 0} className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 disabled:bg-slate-100">
-                <option value="">Sélectionner une matière</option>
-                {visibleRepriseSubjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
-              </select>
-            </label>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium text-slate-700">Matières — sélectionnez une ou plusieurs</legend>
+              <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                {visibleRepriseSubjects.map((subject) => (
+                  <label key={subject} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      checked={repriseForm.matieres.includes(subject)}
+                      onChange={(event) => setRepriseForm((current) => {
+                        if (!current) return current;
+                        const matieres = event.target.checked
+                          ? [...current.matieres, subject]
+                          : current.matieres.filter((matiere) => matiere !== subject);
+                        return { ...current, matieres };
+                      })}
+                      className="size-4 accent-emerald-700"
+                    />
+                    {subject}
+                  </label>
+                ))}
+                {visibleRepriseSubjects.length === 0 && <p className="p-2 text-sm text-slate-500">Aucune matière ne correspond à la recherche.</p>}
+              </div>
+              <p className="text-xs text-slate-500">{repriseForm.matieres.length} matière(s) sélectionnée(s)</p>
+            </fieldset>
             {repriseSubjects.length === 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Aucune matière n’est disponible dans le catalogue des cours.</p>}
             {repriseSubjects.length > 0 && <p className="text-xs text-slate-500">Toutes les matières du catalogue sont disponibles, quelle que soit la faculté ou l’année de l’étudiant.</p>}
             <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-4 py-3 text-sm">
-              <span className="font-semibold text-emerald-900">Prix de reprise</span>
-              <span className="text-lg font-bold text-emerald-900">{reprisePrice === null ? "Non configuré" : `${formatAmount(reprisePrice)} HT`}</span>
+              <div><span className="block font-semibold text-emerald-900">Total de reprise</span><span className="text-xs text-emerald-800">{reprisePrice === null ? "Tarif non configuré" : `${formatAmount(reprisePrice)} HT par matière`}</span></div>
+              <span className="text-right text-lg font-bold text-emerald-900">{reprisePrice === null ? "—" : `${formatAmount(reprisePrice * repriseForm.matieres.length)} HT`}</span>
             </div>
             {repriseError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{repriseError}</p>}
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" disabled={savingReprise} onClick={() => setRepriseForm(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Annuler</button>
-              <button type="submit" disabled={savingReprise || !reprisePrice || !selectedRepriseStudent || !repriseForm.matiere} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">{savingReprise ? "Enregistrement…" : "Enregistrer le reçu"}</button>
+              <button type="submit" disabled={savingReprise || !reprisePrice || !selectedRepriseStudent?.faculty || !selectedRepriseStudent.study_year || repriseForm.matieres.length === 0 || (repriseForm.receiptId !== undefined && userRole !== "admin")} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">{savingReprise ? "Enregistrement…" : repriseForm.receiptId ? "Enregistrer les modifications" : "Enregistrer le reçu"}</button>
             </div>
           </form>
         </Modal>
@@ -2518,13 +2804,28 @@ export default function ServicesDivers() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs uppercase tracking-wide text-slate-500">Étudiant</p><p className="mt-1 font-semibold text-slate-900">{repriseReceiptToView.student_name}</p><p className="mt-2 text-sm text-slate-600">{repriseReceiptToView.faculty} · Année {repriseReceiptToView.study_year}</p></div>
-              <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs uppercase tracking-wide text-slate-500">Matière</p><p className="mt-1 font-semibold text-slate-900">{repriseReceiptToView.matiere}</p><p className="mt-2 text-sm text-slate-600">{formatDate(repriseReceiptToView.created_at)} · {repriseReceiptToView.cashier_name || repriseReceiptToView.insert_by || "—"}</p></div>
+              <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs uppercase tracking-wide text-slate-500">Matières</p><p className="mt-1 font-semibold text-slate-900">{repriseReceiptItems.length > 0 ? repriseReceiptItems.map((item) => item.matiere).join(", ") : repriseReceiptToView.matiere}</p><p className="mt-2 text-sm text-slate-600">{formatDate(repriseReceiptToView.created_at)} · {repriseReceiptToView.cashier_name || repriseReceiptToView.insert_by || "—"}</p></div>
             </div>
+            {repriseItemsLoading && <p role="status" className="text-sm text-slate-500">Chargement des matières…</p>}
+            {repriseItemsError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-700"><span>{repriseItemsError}</span><button type="button" disabled={repriseItemsLoading} onClick={() => void loadRepriseReceiptItems(repriseReceiptToView.id)} className="font-semibold underline disabled:opacity-50">Réessayer</button></div>}
+            {!repriseItemsLoading && !repriseItemsError && (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-left text-slate-600"><tr><th className="px-4 py-2">Matière</th><th className="px-4 py-2 text-right">Prix</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(repriseReceiptItems.length > 0 ? repriseReceiptItems : [{ id: -1, receipt_id: repriseReceiptToView.id, matiere: repriseReceiptToView.matiere, amount: repriseReceiptToView.amount }]).map((item) => (
+                      <tr key={item.id}><td className="px-4 py-2">{item.matiere}</td><td className="px-4 py-2 text-right">{formatAmount(item.amount)} HT</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div className="flex justify-between border-t border-slate-200 pt-4"><span className="font-bold text-slate-900">Prix de reprise</span><span className="text-lg font-bold text-emerald-800">{formatAmount(repriseReceiptToView.amount)} HT</span></div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={() => setRepriseReceiptToView(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700">Fermer</button>
               {userRole === "admin" && <button type="button" onClick={() => { setRepriseDeleteError(""); setRepriseReceiptToDelete(repriseReceiptToView); }} className="min-h-11 rounded-lg border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50">Supprimer</button>}
-              <button type="button" onClick={() => printRepriseReceipt(repriseReceiptToView)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Imprimer le reçu</button>
+              {userRole === "admin" && <button type="button" disabled={repriseItemsLoading || Boolean(repriseItemsError)} onClick={openEditRepriseReceipt} className="min-h-11 rounded-lg border border-amber-200 px-4 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50">Modifier</button>}
+              <button type="button" disabled={repriseItemsLoading || Boolean(repriseItemsError)} onClick={() => printRepriseReceipt(repriseReceiptToView, repriseReceiptItems)} className="min-h-11 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">{repriseItemsLoading ? "Chargement…" : "Imprimer le reçu"}</button>
             </div>
           </div>
         </Modal>
