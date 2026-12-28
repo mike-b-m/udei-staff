@@ -20,6 +20,7 @@ interface ExamRecord {
   student_code: string
   credit: number
   pass_grade: number
+  result_status: 'passed' | 'failed' | 'redo' | null
   student?: { first_name: string; last_name: string; student_code: string; faculty: string }
 }
 
@@ -378,20 +379,13 @@ function AcademicYearRosterTab() {
   )
 }
 
-const DEFAULT_PASS_GRADE = 65
-const RETAKE_THRESHOLD = 40
-
 type ResultKey = 'success' | 'fail' | 'retake' | 'none'
 
-// Réussi: score >= pass_grade | À refaire: 40 <= score < pass_grade | Échec: score < 40
 function getExamResult(exam: ExamRecord): { key: ResultKey; label: string } {
-  const raw = exam.repri_note ?? exam.note
-  if (raw === null || raw === undefined) return { key: 'none', label: '—' }
-  const score = Number(raw)
-  const passGrade = exam.pass_grade || DEFAULT_PASS_GRADE
-  if (score >= passGrade) return { key: 'success', label: 'Réussi' }
-  if (score < RETAKE_THRESHOLD) return { key: 'fail', label: 'Échec' }
-  return { key: 'retake', label: 'À refaire' }
+  if (exam.result_status === 'passed') return { key: 'success', label: 'Réussi' }
+  if (exam.result_status === 'failed') return { key: 'fail', label: 'Échec' }
+  if (exam.result_status === 'redo') return { key: 'retake', label: 'À refaire' }
+  return { key: 'none', label: '—' }
 }
 
 const RESULT_STYLES: Record<ResultKey, string> = {
@@ -459,7 +453,7 @@ export default function Exam() {
     const examData = await fetchAllRows<any>((from, to) =>
       supabase
         .from('exam_1')
-        .select('id, created_at, session, year, matiere, note, repri_note, faculty, student_id, academic_year, student_code, credit, pass_grade')
+        .select('id, created_at, session, year, matiere, note, repri_note, faculty, student_id, academic_year, student_code, credit, pass_grade, result_status')
         .order('id', { ascending: true }) // stable order is required for paging
         .range(from, to)
     )
@@ -505,18 +499,23 @@ export default function Exam() {
 
   const handleSave = async () => {
     if (!editId) return
-    const { error } = await supabase.from('exam_1').update({
-      note: editData.note ? parseFloat(editData.note) : null,
-      repri_note: editData.repri_note ? parseFloat(editData.repri_note) : null,
-    }).eq('id', editId)
+    const note = editData.note === '' ? null : Number(editData.note)
+    const repriseNote = editData.repri_note === '' ? null : Number(editData.repri_note)
+    const { data: resultStatus, error } = await supabase.rpc('update_exam_1_grade', {
+      p_exam_id: editId,
+      p_note: note,
+      p_reprise_note: repriseNote
+    })
 
-    if (error) console.error('Error updating exam:', error.message)
-    if (!error) {
+    if (error) {
+      alert(error.message)
+    } else {
       setExams(prev => prev.map(e =>
         e.id === editId ? {
           ...e,
-          note: editData.note ? parseFloat(editData.note) : null,
-          repri_note: editData.repri_note ? parseFloat(editData.repri_note) : null,
+          note,
+          repri_note: repriseNote,
+          result_status: resultStatus,
         } : e
       ))
       setEditId(null)

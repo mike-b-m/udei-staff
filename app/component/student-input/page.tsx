@@ -6,6 +6,7 @@ import { Code } from "../code/code"
 import Image from "next/image"
 
 import { useFaculties } from "@/app/component/student-infos/useFaculties"
+import { getAcademicStartYear, getAcademicYearLabel, normalizeStudentText } from "@/app/lib/student-intake"
 
 interface FormData {
   first_name: string
@@ -55,7 +56,7 @@ const REQUIRED_FIELDS = [
 ]
 
 export default function StudentInput() {
-  const { facultyNames } = useFaculties()
+  const { facultyNames, faculties } = useFaculties()
   const [formData, setFormData] = useState<FormData>({
     first_name: '',
     last_name: '',
@@ -91,6 +92,14 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
   const [errors, setErrors] = useState<FormErrors>({})
   const [sequenceNumber, setSequenceNumber] = useState(0)
   const[bloodGroups, setBloodGroups] = useState<string[]>([])
+  const [studyYear, setStudyYear] = useState('1')
+  const [academicStartYear] = useState(() => getAcademicStartYear(new Date()))
+
+  const selectedFaculty = faculties.find(faculty => faculty.faculty === formData.faculty)
+  const durationYears = selectedFaculty?.duration_years ?? null
+  const academicYear = durationYears
+    ? getAcademicYearLabel(academicStartYear, Number(studyYear), durationYears) || ''
+    : ''
 
   useEffect(() => {
     const getNextSequence = async () => {
@@ -120,7 +129,9 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
   const handleInputChange = (field: string) => (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
   ) => {
-    const value = e.target.value
+    const value = e.target.type === 'text' || e.target.type === 'email'
+      ? normalizeStudentText(field, e.target.value)
+      : e.target.value
     setFormData(prev => ({ ...prev, [field]: value }))
     if (errors[field]) {
       setErrors(prev => {
@@ -129,6 +140,38 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
         return newErrors
       })
     }
+  }
+
+  const handleFacultyChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const faculty = e.target.value
+    const selected = faculties.find(item => item.faculty === faculty)
+    const nextAcademicYear = selected?.duration_years
+      ? getAcademicYearLabel(academicStartYear, 1, selected.duration_years) || ''
+      : ''
+    setStudyYear('1')
+    setFormData(prev => ({ ...prev, faculty, academy: nextAcademicYear }))
+    setErrors(prev => {
+      const next = { ...prev }
+      delete next.faculty
+      delete next.academy
+      delete next.study_year
+      return next
+    })
+  }
+
+  const handleStudyYearChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const year = e.target.value
+    const nextAcademicYear = durationYears
+      ? getAcademicYearLabel(academicStartYear, Number(year), durationYears) || ''
+      : ''
+    setStudyYear(year)
+    setFormData(prev => ({ ...prev, academy: nextAcademicYear }))
+    setErrors(prev => {
+      const next = { ...prev }
+      delete next.study_year
+      delete next.academy
+      return next
+    })
   }
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -157,6 +200,12 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
       }
     })
 
+    if (!durationYears) {
+      newErrors.faculty = 'Configurez la durée de cette faculté avant l’inscription'
+    } else if (!getAcademicYearLabel(academicStartYear, Number(studyYear), durationYears)) {
+      newErrors.study_year = 'Sélectionnez une année d’étude disponible'
+    }
+
     if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
       newErrors.email = 'Email invalide'
     }
@@ -179,30 +228,9 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
     if (!validateForm()) return
 
     setLoading(true)
+    let uploadedPhotoPath: string | null = null
 
     try {
-      // Check for duplicate student (same last_name, first_name, and faculty)
-      const { data: existingStudent, error: checkError } = await supabase
-        .from('student')
-        .select('id')
-        .eq('last_name', formData.last_name)
-        .eq('first_name', formData.first_name)
-        .eq('faculty', formData.faculty)
-        .maybeSingle()
-
-      if (checkError && checkError.code !== 'PGRST116') {
-        // PGRST116 means no rows returned, which is expected
-        throw checkError
-      }
-
-      if (existingStudent) {
-        setErrors({
-          submit: `Un étudiant avec le nom "${formData.last_name} ${formData.first_name}" existe déjà dans la faculté "${formData.faculty}". Veuillez vérifier les informations.`
-        })
-        setLoading(false)
-        return
-      }
-
       let photo_url = ''
 
       if (photo) {
@@ -214,6 +242,7 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
           .upload(fileName, photo, { contentType: photo.type })
 
         if (uploadError) throw uploadError
+        uploadedPhotoPath = fileName
 
         const { data: urlData } = supabase.storage
           .from('student_photo')
@@ -221,25 +250,52 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
         photo_url = urlData.publicUrl
       }
 
-      const { error: insertError } = await supabase.from('student').insert([
-        {
-          ...formData,
-          photo_url,
-          agreement: true,
-          gs: bloodGroups[0] || null
-        }
-      ])
+      const studentData = {
+        ...formData,
+        first_name: normalizeStudentText('first_name', formData.first_name),
+        last_name: normalizeStudentText('last_name', formData.last_name),
+        academy: academicYear,
+        mother_birth: formData.mother_birth || null,
+        father_birth: formData.father_birth || null,
+        photo_url,
+        agreement: true,
+        gs: bloodGroups[0] || null
+      }
+      const { error: insertError } = await supabase.rpc('create_student_with_status', {
+        p_student_data: studentData,
+        p_year_study: Number(studyYear),
+        p_academic_year: academicYear
+      })
 
-      if (insertError) throw insertError
+      if (insertError) {
+        if (insertError.code === '23505' && insertError.message.includes('DUPLICATE_STUDENT')) {
+          throw new Error('DUPLICATE_STUDENT')
+        }
+        throw insertError
+      }
+      uploadedPhotoPath = null
 
       setSuccess(true)
       setTimeout(() => {
         window.location.reload()
       }, 2500)
-    } catch (error) {
-      console.error('Error:', error)
+    } catch (error:any) {
+      console.error('Error:', error.message)
+      const duplicateStudent = error instanceof Error && error.message === 'DUPLICATE_STUDENT'
+      let errorMessage = duplicateStudent
+        ? `Un étudiant avec le nom "${normalizeStudentText('last_name', formData.last_name)} ${normalizeStudentText('first_name', formData.first_name)}" existe déjà dans la faculté "${formData.faculty}".`
+        : error instanceof Error ? error.message : 'Une erreur est survenue'
+      if (uploadedPhotoPath) {
+        const { error: cleanupError } = await supabase.storage
+          .from('student_photo')
+          .remove([uploadedPhotoPath])
+        if (cleanupError) {
+          console.error('Unable to remove the uploaded student photo:', cleanupError.message)
+          errorMessage += ` (La photo n’a pas pu être supprimée: ${cleanupError.message})`
+        }
+      }
       setErrors({
-        submit: error instanceof Error ? error.message : 'Une erreur est survenue'
+        submit: errorMessage
       })
     } finally {
       setLoading(false)
@@ -253,7 +309,7 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
           <h1 className="text-3xl md:text-4xl font-bold text-gray-900 mb-2">
             Inscription Étudiant
           </h1>
-          <p className="text-gray-600">Complétez le formulaire d'inscription</p>
+          <p className="text-gray-600">Complétez le formulaire d&apos;inscription</p>
         </div>
 
         {success && (
@@ -385,10 +441,11 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
               <Input
                 label="Année Académique"
                 type="text"
-                value={formData.academy}
+                value={academicYear}
                 onChange={handleInputChange('academy')}
                 required
                 error={errors.academy}
+                readOnly
               />
             </div>
 
@@ -442,7 +499,7 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
                 </label>
                 <select
                   value={formData.faculty}
-                  onChange={handleInputChange('faculty')}
+                  onChange={handleFacultyChange}
                   required
                   className={`w-full px-4 py-2.5 rounded-lg border-2 focus:outline-none focus:ring-2 transition-all duration-300 ${
                     errors.faculty
@@ -454,6 +511,35 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
                   {facultyNames.map(f => <option key={f}>{f}</option>)}
                 </select>
                 {errors.faculty && <p className="mt-1 text-sm text-red-600">{errors.faculty}</p>}
+              </div>
+
+              <div className="flex flex-col w-full mb-0">
+                <label className="block mb-2 text-sm font-semibold text-gray-700">
+                  Année d&apos;étude <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={studyYear}
+                  onChange={handleStudyYearChange}
+                  required
+                  disabled={!durationYears}
+                  className={`w-full px-4 py-2.5 rounded-lg border-2 focus:outline-none focus:ring-2 transition-all duration-300 ${
+                    errors.study_year
+                      ? 'border-red-500 bg-red-50 focus:border-red-600'
+                      : 'border-gray-300 bg-white hover:border-gray-400 focus:border-blue-500'
+                  } disabled:cursor-not-allowed disabled:bg-gray-100`}
+                >
+                  {durationYears
+                    ? Array.from({ length: durationYears }, (_, index) => index + 1).map(year => (
+                      <option key={year} value={year}>Année {year}</option>
+                    ))
+                    : <option value="1">Sélectionnez d&apos;abord une faculté avec sa durée</option>}
+                </select>
+                {errors.study_year && <p className="mt-1 text-sm text-red-600">{errors.study_year}</p>}
+                {formData.faculty && !durationYears && (
+                  <p className="mt-1 text-sm text-amber-700">
+                    La durée de cette faculté doit être configurée dans Tarification avant l&apos;inscription.
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-col w-full mb-0">

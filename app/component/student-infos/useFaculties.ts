@@ -6,6 +6,7 @@ interface FacultyPrice {
   id: number
   faculty: string
   price: number
+  duration_years: number | null
 }
  
 export function useFaculties() {

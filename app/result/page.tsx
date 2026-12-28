@@ -239,25 +239,30 @@ export default function ResultDashboard(){
 
             const [programRes, statusRes, paymentRes, gradeRes] = await Promise.all([
                 supabase.from('course_program_catalog').select('*').eq('faculty', faculty),
-                supabase.from('student_status').select('id,student_id,year_study').eq('student_id', studentId),
-                supabase.from('student_payment').select('*').eq('student_id', studentId).maybeSingle(),
-                supabase.from('exam').select('*').eq('student_id', studentId),
+                supabase.from('student_status').select('id,student_id,year_study,academic_year').eq('student_id', studentId).order('id', { ascending: false }),
+                supabase.from('student_payment').select('*').eq('student_id', studentId).order('id', { ascending: false }),
+                supabase.from('exam_final').select('*').eq('student_id', studentId),
             ])
 
             
             if (programRes.data) setProgram(programRes.data)
             if (statusRes.data) setStatus(statusRes.data)
-            if (paymentRes.data) {
-                setPaymentRecord(paymentRes.data)}
-                if (paymentRes.data?.v_1 && paymentRes.data?.v_2) setAccessGrand(true)
+            const latestStatus = statusRes.data?.[0]
+            const currentPayment = paymentRes.data?.find(payment =>
+                Number(payment.year_study) === Number(latestStatus?.year_study)
+                && payment.academic_year === latestStatus?.academic_year
+            ) ?? paymentRes.data?.[0]
+            if (currentPayment) {
+                setPaymentRecord(currentPayment)}
+                if (currentPayment?.v_1 && currentPayment?.v_2) setAccessGrand(true)
                     else setAccessGrand(false)
-                if (paymentRes.data?.v_3 && paymentRes.data?.v_1 && paymentRes.data?.v_2) setAccessGrand2(true)
+                if (currentPayment?.v_3 && currentPayment?.v_1 && currentPayment?.v_2) setAccessGrand2(true)
                     else setAccessGrand2(false)
             if (gradeRes.data) {
                 setGrades(gradeRes.data)
                 const entries: GradeEntry[] = gradeRes.data.map((g: any) => {
-                    const score = g.reprise ?? g.final ?? 0
-                    const course = programRes.data?.find((p: any) => p.courses === g.matière)
+                    const score = g.final_score ?? 0
+                    const course = programRes.data?.find((p: any) => p.courses === g.matiere)
                     return { score: Number(score), credits: Number(course?.credit) || 3 }
                 })
                 setGpa(calculateGPA(entries))
@@ -368,7 +373,7 @@ export default function ResultDashboard(){
                                 <div className="text-sm text-gray-500 font-semibold mb-2">Matières</div>
                                 <div className="text-2xl font-bold text-purple-600">{grades.length}</div>
                                 <div className="text-xs text-gray-400 mt-2">
-                                    {grades.filter(g => (g.reprise ?? g.final ?? 0) >= 50).length} réussie(s)
+                                    {grades.filter(g => g.result_status === 'passed').length} réussie(s)
                                 </div>
                             </div>
                         </div>

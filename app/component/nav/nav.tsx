@@ -97,6 +97,12 @@ const NAV_ITEMS = [
     roles: ['admin', 'editor', 'prof', 'administration']
   },
   {
+    href: '/admin/schedule',
+    label: 'Horaire',
+    icon: 'attendance',
+    roles: ['admin', 'editor', 'administration']
+  },
+  {
     href: '/admin/clinic',
     label: 'Clinique',
     icon: 'clinic',

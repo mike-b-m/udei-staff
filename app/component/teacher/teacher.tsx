@@ -2,6 +2,7 @@
 import { supabase } from "../db";
 import { useState, useEffect } from "react";
 import { exportToCSV, printHTML, generateBulletinHTML } from "../export/exportUtils";
+import { useAuth } from "../provider/AuthProvider";
 
 interface TeacherInputProps {
     session: number | string | null 
@@ -10,28 +11,11 @@ interface TeacherInputProps {
     year: number | string | null
     id: number 
     faculty: string | null
+    academicYear?: string | null
 }
 
 interface TeacherInputWithPassgradeProps extends TeacherInputProps {
-    passgrade: number | string | null
-}
-
-interface RepriseInputProps {
-    session: number | string | null 
-    not: number
-    name: number
-    matiere: string | null
-    year: number | string | null
-    id: number
-    faculty: string | null
-    nbr: number
-}
-
-interface NoteProps {
-    intra: number
-    final: number 
-    repri_final: number
-    repri_intra: number
+    passgrade?: number | string | null
 }
 
 const rowColors = [
@@ -58,14 +42,15 @@ function RepriseModal({ isOpen, onClose, studentName, matiere, currentScore, rep
     const [error, setError] = useState('')
 
     const handleSave = async () => {
-        if (!repriseScore || repriseScore === '0') {
+        if (repriseScore === '') {
             setError('Veuillez entrer une note valide');
             return;
         }
 
         const score = parseFloat(repriseScore);
-        if (score < 0 || score > 100) {
-            setError('La note doit être entre 0 et 100');
+        const maximum = repriseType === 'session' ? 100 : 45;
+        if (!Number.isFinite(score) || score < 0 || score > maximum) {
+            setError(`La note doit être entre 0 et ${maximum}`);
             return;
         }
 
@@ -76,7 +61,7 @@ function RepriseModal({ isOpen, onClose, studentName, matiere, currentScore, rep
             setRepriseScore('');
             onClose();
         } catch (err) {
-            setError('Erreur lors de la sauvegarde');
+            setError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde');
         } finally {
             setIsLoading(false);
         }
@@ -122,11 +107,11 @@ function RepriseModal({ isOpen, onClose, studentName, matiere, currentScore, rep
                         onKeyPress={(e) => e.key === 'Enter' && handleSave()}
                         placeholder="Ex: 75"
                         min={0}
-                        max={100}
+                        max={repriseType === 'session' ? 100 : 45}
                         className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition text-lg"
                         autoFocus
                     />
-                    <p className="text-xs text-gray-500 mt-1">Note: Entrez une valeur entre 0 et 100</p>
+                    <p className="text-xs text-gray-500 mt-1">Note: Entrez une valeur entre 0 et {repriseType === 'session' ? 100 : 45}</p>
                 </div>
 
                 {/* Action Buttons */}
@@ -188,16 +173,23 @@ function RepriseButton({
 }: RepriseButtonProps) {
     const [isModalOpen, setIsModalOpen] = useState(false)
 
-    // Show button only if original score is between 50-64 and reprise doesn't exist
-    const shouldShow = score && score >= 50 && score < repriseScore;
+    const shouldShow = score !== null && (
+        repriseType === 'session'
+            ? score < repriseScore
+            : repriseScore === 0
+    );
 
     const handleSaveReprise = async (value: number) => {
-        const field = repriseType === 'intra' || repriseType === 'final' ? 'repri_intra' : repriseType === 'session' ? `repri_note` : 'repri_final5';
-        
-        const { error } = await supabase
-            .from(`${tabl}`)
-            .update({ [field]: value })
-            .eq('id', examId);
+        const { error } = tabl === 'exam_1'
+            ? await supabase.rpc('update_exam_1_retake', {
+                p_exam_id: examId,
+                p_score: value
+            })
+            : await supabase.rpc('update_approved_exam_retake', {
+                p_exam_id: examId,
+                p_score: value,
+                p_retake_type: repriseType
+            });
 
         if (error) {
             throw new Error(error.message);
@@ -233,153 +225,137 @@ function RepriseButton({
     )
 }
 //----- insert intra ---------
-export default function TeacherInput({session, name, matiere, id, year, faculty,passgrade }: TeacherInputWithPassgradeProps) {
-    const [note, setNote] = useState<number>(0)
-    const [intra,setIntra] = useState<number>(0)
-    const [final,setFinal] = useState<number>(0)
-    const [read, setRead] = useState(true)
+export default function TeacherInput({session, name, matiere, id, year, faculty, academicYear }: TeacherInputWithPassgradeProps) {
+    const [note, setNote] = useState<number | null>(null)
+    const [intra,setIntra] = useState<number | null>(null)
+    const [final,setFinal] = useState<number | null>(null)
     const [fullname, setFullname] = useState<any[]>([])
     const [isLoading, setIsLoading] = useState(false)
-    const [saveUpdate,setSaveUpdate]=useState(false)
-    const [theId,setTheId]=useState<number>(0)
+    const [isVerified, setIsVerified] = useState(false)
+    const [loadError, setLoadError] = useState('')
+    const [saveError, setSaveError] = useState('')
 
     useEffect(() => {
-        const getData = async () => {
+            const getData = async () => {
+                setLoadError('')
+                setIsVerified(false)
+                setNote(null)
+                setIntra(null)
+                setFinal(null)
             const { data: stud, error: second } = await supabase.from('student')
                 .select('id,last_name,first_name').eq('id', id);
-            if (second) console.error(second.message)
-            else setFullname(stud)
-        }
-        getData()
-    }, [id])
-
-    useEffect(() => {
-        const getData = async () => {
-            const { data: stud, error: second } = await supabase.from('student')
-                .select('id,last_name,first_name').eq('id', id);
-            if (second) console.error(second.message)
-            else setFullname(stud)
+                if (second) {
+                    setLoadError(second.message)
+                    return
+                }
+                setFullname(stud ?? [])
 
             const { data, error } = await supabase.from('exam')
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year).maybeSingle();
-            if (data?.matiere === matiere) {
-                //setRead(false)
-                setSaveUpdate(true)
-                setNote(data?.note)
-                setIntra(data?.intra)
-                setFinal(data?.final)
-                setTheId(data?.id)
+                    .select('note,intra,final,is_verified')
+                    .eq('student_id', id)
+                    .eq('faculty', faculty)
+                    .eq('matiere', matiere)
+                    .eq('session', session)
+                    .eq('year', year)
+                    .filter('academic_year', academicYear === null || academicYear === undefined ? 'is' : 'eq', academicYear ?? 'null')
+                    .order('id', { ascending: false })
+                    .limit(1)
+                    .maybeSingle()
+                if (error) {
+                    setLoadError(error.message)
+                    return
             }
-            else if (matiere) //setRead(true)
-            if (error) {
-                console.error(error.message)
-            }
+                setNote(data?.note ?? null)
+                setIntra(data?.intra ?? null)
+                setFinal(data?.final ?? null)
+                setIsVerified(Boolean(data?.is_verified))
         }
         getData()
-    }, [matiere, id, session, year])
+    }, [academicYear, faculty, id, matiere, session, year])
 
     const handleSave = async () => {
-        if (!note || note > 10 || note < 0 ) {
-            alert('Veuillez entrer une note valide');
-            return;
-        }
-        if (!intra || intra > 45 || intra < 0) {
-            alert('Veuillez entrer une note intra valide');
-            return;
-        }
-        if (!final || final > 45 || final < 0) {
-            alert('Veuillez entrer une note finale valide');
-            return;
+            if (!faculty || !matiere || year === null || session === null) {
+                setSaveError('La faculté, la matière, l’année et la session sont obligatoires.')
+                return
+            }
+            if (note === null || intra === null || final === null) {
+                setSaveError('Veuillez saisir les trois composantes de la note.')
+                return
         }
 
         setIsLoading(true);
+            setSaveError('')
         try {
-            const { data, error } = await supabase.from('exam')
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).single();
-            
-            if (!data) {
-                if (matiere) {
-                    const { error: status_error } = await supabase.from('exam')
-                        .insert([{ intra,note, matiere, session, year,final, faculty, student_id: id,pass_grade: Number(passgrade) }])
-                        .select('*')
-                        .eq('student_id', id);
-                    
-                    if (status_error) {
-                        console.error(status_error.message)
-                        alert('Erreur lors de la sauvegarde')
-                    } else {
-                        console.log('Note intra sauvegardée')
-                        setNote(0)
-                        //setRead(false)
-                    }
-                }
-                else console.error('matiere non selected')
+                const { error } = await supabase.rpc('save_teacher_exam_grade', {
+                    p_student_id: id,
+                    p_faculty: faculty,
+                    p_matiere: matiere,
+                    p_year: Number(year),
+                    p_session: Number(session),
+                    p_academic_year: academicYear ?? null,
+                    p_homework: note,
+                    p_intra: intra,
+                    p_final: final
+                })
+                if (error) {
+                    setSaveError(error.message)
+                } else {
+                    setSaveError('Note enregistrée en attente de vérification.')
             }
-            else {
-                //update section
-                const { error: status_error } = await supabase.from('exam')
-                .update([{ final,intra,note }])
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year);
-
-            if (status_error) {
-                console.error(status_error.message)
-                alert('Erreur lors de la sauvegarde')
-            } else {
-                console.log('Note finale sauvegardée')
-                //setNote(0)
-                //setRead(false)
+            } catch (error) {
+                setSaveError(error instanceof Error ? error.message : 'Erreur lors de la sauvegarde')
+            } finally {
+                setIsLoading(false);
             }
-               // console.error('donnees non existent')
-            }
-        } finally {
-            setIsLoading(false);
-        }
     }
 
     return (
         <div className="w-full">
-            {read ? (
                 <div className="grid grid-cols-1 md:grid-cols-5 gap-4 p-4 bg-gray-50 rounded-lg font-semibold text-gray-700">
-                    <div className="flex-1 text-sm font-medium">{fullname[0]?.last_name} {fullname[0]?.first_name}</div>
+                        <div className="flex-1 text-sm font-medium">{fullname[0]?.last_name} {fullname[0]?.first_name || name}</div>
                     <input 
                         type="number" 
-                        value={note} 
+                            value={note ?? ''}
                         max={10} 
                         min={0}
-                        placeholder="0"
+                            step="0.01"
+                            disabled={isVerified}
+                            aria-label="Homework / devoir sur 10"
                         className="w-20 px-2 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" 
-                        onChange={(e) => setNote(e.target.value ? parseFloat(e.target.value) : 0)}
+                            onChange={(e) => setNote(e.target.value === '' ? null : parseFloat(e.target.value))}
                     />
                     <input 
                         type="number" 
-                        value={intra} 
+                            value={intra ?? ''}
                         max={45} 
                         min={0}
-                        placeholder="0"
+                            step="0.01"
+                            disabled={isVerified}
+                            aria-label="Examen intra sur 45"
                         className="w-20 px-2 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" 
-                        onChange={(e) => setIntra(e.target.value ? parseFloat(e.target.value) : 0)}
+                            onChange={(e) => setIntra(e.target.value === '' ? null : parseFloat(e.target.value))}
                     />
                     <input 
                         type="number" 
-                        value={final} 
+                            value={final ?? ''}
                         max={45} 
                         min={0}
-                        placeholder="0"
+                            step="0.01"
+                            disabled={isVerified}
+                            aria-label="Examen final sur 45"
                         className="w-20 px-2 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" 
-                        onChange={(e) => setFinal(e.target.value ? parseFloat(e.target.value) : 0)}
+                            onChange={(e) => setFinal(e.target.value === '' ? null : parseFloat(e.target.value))}
                     />
                     <button 
                         onClick={handleSave}
-                        disabled={isLoading}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 transition"
+                            disabled={isLoading || isVerified}
+                            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 transition"
                     >
-                        {isLoading ? 'Saving...' : 'Enregistrer'}
+                            {isVerified ? 'Note vérifiée' : isLoading ? 'Enregistrement...' : 'Enregistrer'}
                     </button>
                 </div>
-            ) : null}
+                {loadError && <p role="alert" className="px-4 pt-2 text-sm text-red-700">{loadError}</p>}
+                {saveError && <p role="status" className="px-4 pt-2 text-sm text-blue-800">{saveError}</p>}
         </div>
     )
 }
@@ -390,6 +366,7 @@ export function TeacherSession({session, name, matiere, id, year, faculty}: Teac
     const [read, setRead] = useState(false)
     const [fullname, setFullname] = useState<any[]>([])
     const [isLoading, setIsLoading] = useState(false)
+    const academicYear = Array.isArray(name) ? String(name[0] ?? '') : String(name ?? '')
 
     useEffect(() => {
         const getData = async () => {
@@ -410,7 +387,13 @@ export function TeacherSession({session, name, matiere, id, year, faculty}: Teac
 
             const { data, error } = await supabase.from('exam_1')
                 .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year).maybeSingle();
+                .eq('student_id', id)
+                .eq('faculty', faculty)
+                .eq('matiere', matiere)
+                .eq('session', session)
+                .eq('year', year)
+                .filter('academic_year', academicYear ? 'eq' : 'is', academicYear || 'null')
+                .maybeSingle();
             if (data?.matiere === matiere) {
                 setRead(false)
             }
@@ -420,41 +403,36 @@ export function TeacherSession({session, name, matiere, id, year, faculty}: Teac
             }
         }
         getData()
-    }, [matiere, id, session, year])
+    }, [academicYear, faculty, matiere, id, session, year])
 
     const handleSave = async () => {
-        if (!note || note === '0') {
+        if (note === '') {
             alert('Veuillez entrer une note');
             return;
+        }
+        const score = Number(note)
+        if (!faculty || !matiere || !Number.isFinite(score) || score < 0 || score > 100) {
+            alert('Veuillez entrer une note entre 0 et 100 et vérifier la matière sélectionnée.')
+            return
         }
 
         setIsLoading(true);
         try {
-            const { data, error } = await supabase.from('exam_1')
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).single();
-            
-            if (data?.matiere !== null) {
-                if (matiere && note<='100' ||matiere && note>='0') {
-                    const { error: status_error } = await supabase.from('exam_1')
-                        .insert([{ note, matiere, session, year, faculty,academic_year:name[0], student_id: id, pass_grade: Number(name.map((p:any)=> p)[1]) }])
-                        .select('*')
-                        .eq('student_id', id);
-                    
-                    if (status_error) {
-                        console.error(status_error.message)
-                        alert('Erreur lors de la sauvegarde')
-                    } else {
-                        console.log('Note intra sauvegardée')
-                        setNote('')
-                        setRead(false)
-                    }
-                }
-                else console.error('matiere non selected')
-            }
-            else {
-                console.error('donnees non existent')
-            }
+            const { error } = await supabase.rpc('save_exam_1_grade', {
+                p_student_id: id,
+                p_faculty: faculty,
+                p_matiere: matiere,
+                p_year: Number(year),
+                p_session: Number(session),
+                p_academic_year: academicYear || null,
+                p_score: score
+            })
+            if (error) throw error
+            setNote('')
+            setRead(false)
+        } catch (error) {
+            console.error(error)
+            alert(error instanceof Error ? error.message : 'Erreur lors de la sauvegarde')
         } finally {
             setIsLoading(false);
         }
@@ -487,214 +465,11 @@ export function TeacherSession({session, name, matiere, id, year, faculty}: Teac
     )
 }
 
-export function TeacherInput2({session, name, matiere, id, year}: TeacherInputProps) {
-    const [note, setNote] = useState('')
-    const [read, setRead] = useState(false)
-    const [dat, setdat] = useState<any>()
-    const [fullname, setFullname] = useState<any[]>([])
-    const [isLoading, setIsLoading] = useState(false)
+export const TeacherInput2 = TeacherInput
 
-    useEffect(() => {
-        const getData = async () => {
-            const { data: stud, error: second } = await supabase.from('student')
-                .select('id,last_name,first_name').eq('id', id);
-            if (second) console.error(second.message)
-            else setFullname(stud)
-        }
-        getData()
-    }, [id])
-
-    useEffect(() => {
-        const getData = async () => {
-            const { data, error } = await supabase.from('exam')
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year).maybeSingle();
-            if (data?.intra !== null && data?.final === null) {
-                setRead(true)
-                setdat(data)
-            }
-            else {
-                setRead(false)
-            }
-        }
-        getData()
-    }, [matiere, id, session, year])
-
-    const handleSave = async () => {
-        if (!note || note === '0') {
-            alert('Veuillez entrer une note');
-            return;
-        }
-
-        setIsLoading(true);
-        try {
-            const { data, error } = await supabase.from('exam')
-                .select('final')
-                .eq('student_id', id).eq('matiere', matiere).single();
-            
-            if (data?.final !== null) {
-                console.error('Note finale déjà existante')
-                return;
-            }
-
-            const { error: status_error } = await supabase.from('exam')
-                .update([{ final: note }])
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year);
-
-            if (status_error) {
-                console.error(status_error.message)
-                alert('Erreur lors de la sauvegarde')
-            } else {
-                console.log('Note finale sauvegardée')
-                setNote('')
-                setRead(false)
-            }
-        } finally {
-            setIsLoading(false);
-        }
-    }
-
-    return (
-        <div className="w-full">
-            {read ? (
-                <div className="flex items-center gap-3 p-3">
-                    <div className="flex-1 text-sm font-medium">{fullname[0]?.last_name} {fullname[0]?.first_name}</div>
-                    <div className="w-20 text-center px-2 py-2 bg-blue-100 rounded-lg font-medium">{dat?.intra}</div>
-                    <input 
-                        type="number" 
-                        value={note} 
-                        max={100} 
-                        min={0}
-                        placeholder="0"
-                        className="w-20 px-2 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" 
-                        onChange={(e) => setNote(e.target.value)}
-                    />
-                    <button 
-                        onClick={handleSave}
-                        disabled={isLoading}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 transition"
-                    >
-                        {isLoading ? 'Saving...' : 'Enregistrer'}
-                    </button>
-                </div>
-            ) : null}
-        </div>
-    )
-}
-
-export function RepriseInput({session, not, matiere, name, nbr, id, year, faculty}: RepriseInputProps) {
-    const [note, setNote] = useState('')
-    const [read, setRead] = useState(false)
-    const [dat, setdat] = useState<any>()
-    const [fullname, setFullname] = useState<any[]>([])
-    const [dis, setDis] = useState(false)
-    const [isLoading, setIsLoading] = useState(false)
-
-    useEffect(() => {
-        if (not <= 65 && not >= 50 && !name || not <= 65 && not >= 50 && name >= 50 && name < 65) {
-            setDis(false)
-        }
-        else setDis(true)
-    }, [not, name])
-
-    useEffect(() => {
-        const getData = async () => {
-            const { data, error } = await supabase.from('exam')
-                .select('*')
-                .eq('student_id', id).eq('matiere', matiere).eq('session', session).eq('year', year).maybeSingle();
-            if (data?.intra !== null && data?.final === null) {
-                setdat(data)
-            }
-        }
-        getData()
-    }, [matiere, id, session, year])
-
-    const handleSave = async () => {
-        if (!note || note === '0') {
-            alert('Veuillez entrer une note');
-            return;
-        }
-
-        setIsLoading(true);
-        try {
-            if (nbr === 1) {
-                const { error: status_error } = await supabase.from('exam')
-                    .update([{ repri_intra: note }])
-                    .select('*')
-                    .eq('id', id)
-                if (status_error) {
-                    console.error(status_error.message)
-                    alert('Erreur lors de la sauvegarde')
-                } else {
-                    console.log('Note reprise intra sauvegardée')
-                    setNote('')
-                    setRead(false)
-                }
-            }
-            else if (nbr === 2) {
-                const { error: status_error } = await supabase.from('exam')
-                    .update([{ repri_final: note }])
-                    .select('*')
-                    .eq('id', id)
-                if (status_error) {
-                    console.error(status_error.message)
-                    alert('Erreur lors de la sauvegarde')
-                } else {
-                    console.log('Note reprise finale sauvegardée')
-                    setNote('')
-                    setRead(false)
-                }
-            }
-        } finally {
-            setIsLoading(false);
-        }
-    }
-
-    const getButtonLabel = () => {
-        if (not <= 65 && not >= 50 && !name) {
-            return <span className="text-red-600 font-semibold">Ajouter</span>
-        }
-        return <span className={name < 65 && name >= 50 ? 'text-red-600 font-semibold' : 'text-green-600'}>{name}</span>
-    }
-
-    return (
-        <div>
-            <button
-                disabled={dis}
-                onClick={() => setRead(!read)}
-                className={`px-3 py-2 rounded-lg font-medium transition ${dis ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-gray-100 hover:bg-blue-50 text-blue-600'}`}
-            >
-                {getButtonLabel()}
-            </button>
-            {read ? (
-                <div className="flex gap-2 mt-2 p-2 bg-blue-50 rounded-lg">
-                    <input
-                        type="number"
-                        value={note}
-                        max={100}
-                        min={0}
-                        placeholder="0"
-                        className="flex-1 px-2 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        onChange={(e) => setNote(e.target.value)}
-                    />
-                    <button
-                        onClick={handleSave}
-                        disabled={isLoading}
-                        className="px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 transition"
-                    >
-                        {isLoading ? 'Saving...' : 'Enregistrer'}
-                    </button>
-                </div>
-            ) : null}
-        </div>
-    )
-}
-
-export function Readsession({ session, year, id }: TeacherInputProps) {
+export function Readsession({ session, year, id, faculty, academicYear }: TeacherInputProps) {
     const [note, setNote] = useState<any[]>([])
     const [fullname, setFullname] = useState<any[]>([])
-    const [selectedMatiere, setSelectedMatiere] = useState<string | null>(null)
     const [refreshTrigger, setRefreshTrigger] = useState(0)
     const [role, setRole] = useState<string | null>(null)
     const [f,setF] =useState<any[]>([])
@@ -739,17 +514,16 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
         const getData = async () => {
             const { data, error } = await supabase.from('exam_1')
                 .select('*')
-                .eq('student_id', id).eq('session', session).eq('year', year)
+                .eq('student_id', id)
+                .eq('faculty', faculty)
+                .eq('session', session)
+                .eq('year', year)
+                .filter('academic_year', academicYear === null || academicYear === undefined ? 'is' : 'eq', academicYear ?? 'null')
             if (error) console.error(error.message)
             else setNote(data || [])
         }
         getData()
-    }, [id, session, year, refreshTrigger])
-
-    const calculateFinal = (intra: number, final: number) => {
-        const finalSession = Math.max(intra|| 0);
-        return (finalSession).toFixed(2);
-    }
+    }, [academicYear, faculty, id, session, year, refreshTrigger])
 
     const handleRepriseSuccess = () => {
         // Refetch the data after a reprise is saved
@@ -779,12 +553,11 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
 
         setSavingNoteId(item.id)
         setEditError('')
-        const { error } = await supabase.from('exam_1')
-            .update({ note: parsedNote, repri_note: parsedRepriNote })
-            .eq('id', item.id)
-            .eq('student_id', id)
-            .eq('session', session)
-            .eq('year', year)
+        const { data: resultStatus, error } = await supabase.rpc('update_exam_1_grade', {
+            p_exam_id: item.id,
+            p_note: parsedNote,
+            p_reprise_note: parsedRepriNote
+        })
 
         if (error) {
             console.error('Error updating session notes:', error.message)
@@ -795,11 +568,11 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
 
         setEditingNoteId(null)
         setSavingNoteId(null)
+        setNote(current => current.map(row =>
+            row.id === item.id ? { ...row, note: parsedNote, repri_note: parsedRepriNote, result_status: resultStatus } : row
+        ))
         setRefreshTrigger(prev => prev + 1)
     }
-
-    const totalSession = note?.reduce((acc: number, item: any) => acc + Number(item.note || 0), 0) || 0;
-    const totalFinal = note?.reduce((acc: number, item: any) => acc + Number(item.final || 0), 0) || 0;
 
     return (
         <div className="w-full bg-white p-4 rounded-2xl">
@@ -825,14 +598,10 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                             const studentName = `${fullname[0]?.last_name || ''} ${fullname[0]?.first_name || ''}`
                             const tableHTML = `
                                 <table>
-                                    <thead><tr><th><strong>Matière</strong></th><th><strong>Session ordinaire</strong></th><th><strong>Session extraordinaire</strong></th></tr></thead>
+                                    <thead><tr><th><strong>Matière</strong></th><th><strong>Session ordinaire</strong></th><th><strong>Session extraordinaire</strong></th><th><strong>Résultat</strong></th></tr></thead>
                                     <tbody>
                                         ${note.map((n: any) => {
-                                            const not= n.note < n.pass_grade ? `<strong>${n.note}</strong>` : n.note
-                                             const matiere= n.note < n.pass_grade ? `<strong>${n.matiere}</strong>` : n.matiere
-                                             const reprise= n.repri_note < n.pass_grade ? `<strong>${n.repri_note || '-'}</strong>` : n.repri_note || '-'
-                                            const avg = ((n.note || 0) / 10).toFixed(2)
-                                            return `<tr><td>${matiere}</td><td>${not || '-'}</td><td>${reprise || '-'}</td></tr>`
+                                            return `<tr><td>${n.matiere}</td><td>${n.note ?? '-'}</td><td>${n.repri_note ?? '-'}</td><td>${n.result_status}</td></tr>`
                                         }).join('')}
                                     </tbody>
                                 </table>
@@ -847,14 +616,13 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                     </button>
                     <button
                         onClick={() => {
-                            const headers = ['Matière', 'Note Session', 'Reprise', 'Moyenne']
+                            const headers = ['Matière', 'Note Session', 'Reprise', 'Résultat']
                             const rows = note.map((n: any) => [
                                 n.matiere || '',
-                                String(n.note || '-'),
-                                String(n.repri_note || '-'),
-                                ((n.note || 0) / 10).toFixed(2),
+                                String(n.note ?? '-'),
+                                String(n.repri_note ?? '-'),
+                                String(n.result_status ?? ''),
                             ])
-                            rows.push(['Total', String(totalSession), '-', ((totalSession) / (note.length * 10)).toFixed(2)])
                             const studentName = `${fullname[0]?.last_name || ''}_${fullname[0]?.first_name || ''}`
                             exportToCSV(headers, rows, `notes_session_${studentName}_s${session}_y${year}`)
                         }}
@@ -874,14 +642,9 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                                     <p><strong>Date:</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
                                 </div>
                                 <table>
-                                    <thead><tr><th>Matière</th><th>Session ${session}</th><th>Moyenne</th></tr></thead>
+                                    <thead><tr><th>Matière</th><th>Session ${session}</th><th>Reprise</th><th>Résultat</th></tr></thead>
                                     <tbody>
-                                        ${note.map((n: any) => {
-                                            const not= n.note < n.pass_grade ? `<strong>${n.note}</strong>` : n.note
-                                            const avg =  ((n.note) / (10)).toFixed(2)
-                                            return `<tr><td>${n.matiere}</td><td>${not}</td><td>${avg}</td></tr>`
-                                        }).join('')}
-                                        <tr class="total-row"><td>Total</td><td>${totalSession}</td><td>Total Moyenne</td><td>${((totalSession + totalFinal) / (note.length * 10)).toFixed(2)}</td></tr>
+                                        ${note.map((n: any) => `<tr><td>${n.matiere}</td><td>${n.note ?? '-'}</td><td>${n.repri_note ?? '-'}</td><td>${n.result_status}</td></tr>`).join('')}
                                     </tbody>
                                 </table>
                             `
@@ -905,6 +668,7 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                                 <th className="px-4 py-3 text-left">Matière</th>
                                 <th className="px-4 py-3 text-center">Session {session}</th>
                                 <th className="px-4 py-3 text-center">Reprise {session}</th>
+                                <th className="px-4 py-3 text-center">Résultat</th>
                                 {role ==='admin' || role === 'editor' || role === 'administration' || role === 'prof' ? (
                                     <th className="px-4 py-3 text-center"></th>
                                 ) : null}
@@ -912,22 +676,16 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                         </thead>
                         <tbody>
                             {note.map((not, index) => {
-                                const moyenne = not.pass_note
-                                const moyenneNum = parseFloat(moyenne);
-                                let statusColor = 'bg-red-50';
-                                let statusText = 'text-red-700';
-                                let statusColo = 'bg-red-50';
-                                let statusTex = 'text-red-700';
-                                if (not.note >= not.pass_grade) {
-                                    statusColor = 'bg-green-50';
-                                    statusText = 'text-green-700';}
-                                if (not.repri_note >= not.pass_grade) {
-                                    statusColo = 'bg-green-50';
-                                    statusTex = 'text-green-700';
-                                } else if (moyenneNum >= 5) {
-                                    statusColor = 'bg-amber-50';
-                                    statusText = 'text-amber-700';
-                                }
+                                const resultStyles = not.result_status === 'passed'
+                                    ? 'bg-green-50 text-green-700'
+                                    : not.result_status === 'redo'
+                                        ? 'bg-amber-50 text-amber-700'
+                                        : 'bg-red-50 text-red-700'
+                                const resultLabel = not.result_status === 'passed'
+                                    ? 'Réussi'
+                                    : not.result_status === 'redo'
+                                        ? 'À refaire'
+                                        : 'Échec'
 
                                 return (
                                     <tr
@@ -948,7 +706,7 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                                                     className="w-24 rounded border border-gray-300 px-2 py-1 text-center text-gray-900"
                                                 />
                                             ) : (
-                                                <span className={` ${not.note >= not.pass_grade ? 'bg-green-50 text-green-700':'bg-red-50 text-red-700'} inline-block bg-blue-100 text-blue-900 font-semibold px-3 py-1 rounded-full`}>
+                                                <span className={`inline-block font-semibold px-3 py-1 rounded-full ${resultStyles}`}>
                                                     {not.note ?? '-'}
                                                 </span>
                                             )}
@@ -966,10 +724,15 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                                                     className="w-24 rounded border border-gray-300 px-2 py-1 text-center text-gray-900"
                                                 />
                                             ) : (
-                                                <span className={` ${statusTex} ${statusColo} inline-block bg-blue-100 text-blue-900 font-semibold px-3 py-1 rounded-full`}>
+                                                <span className={`inline-block font-semibold px-3 py-1 rounded-full ${resultStyles}`}>
                                                     {not.repri_note ?? '-'}
                                                 </span>
                                             )}
+                                        </td>
+                                        <td className="px-4 py-3 text-center">
+                                            <span className={`inline-block font-semibold px-3 py-1 rounded-full ${resultStyles}`}>
+                                                {resultLabel}
+                                            </span>
                                         </td>
                                             {role ==='admin' || role === 'editor' || role === 'administration' || role === 'prof' ? (
                                                 <td className="px-4 py-3 text-center">
@@ -1006,7 +769,7 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
                                                                 Modifier
                                                             </button>
                                                         ) : null}
-                                                        {not.note > not.pass_grade ? (
+                                                        {not.result_status === 'passed' ? (
                                                             <span className="inline-block bg-orange-100 text-orange-900 font-semibold px-3 py-1 rounded-full">
                                                                 {not.repri_note}
                                                             </span>
@@ -1059,11 +822,11 @@ export function Readsession({ session, year, id }: TeacherInputProps) {
 }
 
 //----- read session -----
-export function ReadNote({ session, year, id }: TeacherInputProps) {
+export function ReadNote({ session, year, id, faculty, academicYear }: TeacherInputProps) {
     const [note, setNote] = useState<any[]>([])
     const [fullname, setFullname] = useState<any[]>([])
-    const [selectedMatiere, setSelectedMatiere] = useState<string | null>(null)
     const [refreshTrigger, setRefreshTrigger] = useState(0)
+    const { role } = useAuth()
 
     useEffect(() => {
         const getData = async () => {
@@ -1077,20 +840,16 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
 
     useEffect(() => {
         const getData = async () => {
-            const { data, error } = await supabase.from('exam')
+            const { data, error } = await supabase.from('exam_final')
                 .select('*')
-                .eq('student_id', id).eq('session', session).eq('year', year)
+                .eq('student_id', id).eq('session', session).eq('year_study', year)
+                .filter('academic_year', academicYear === null || academicYear === undefined ? 'is' : 'eq', academicYear ?? 'null')
+                .eq('faculty', faculty)
             if (error) console.error(error.message)
             else setNote(data || [])
         }
         getData()
-    }, [id, session, year, refreshTrigger])
-
-    const calculateFinal = (intra: number, final: number, repri_intra: number, repri_final: number) => {
-        const finalIntra = Math.max(intra, repri_intra || 0);
-        const finalFinal = Math.max(final, repri_final || 0);
-        return ((finalIntra + finalFinal) / 2).toFixed(2);
-    }
+    }, [academicYear, faculty, id, session, year, refreshTrigger])
 
     const handleRepriseSuccess = () => {
         // Refetch the data after a reprise is saved
@@ -1128,13 +887,9 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                                     <p><strong>Date:</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
                                 </div>
                                 <table>
-                                    <thead><tr><th>Matière</th><th>Note Intra</th><th>Reprise Intra</th><th>Note Finale</th><th>Reprise Finale</th><th>Moyenne</th></tr></thead>
+                                    <thead><tr><th>Matière</th><th>Note Intra</th><th>Reprise Intra</th><th>Note Finale</th><th>Reprise Finale</th><th>Total</th><th>Résultat</th></tr></thead>
                                     <tbody>
-                                        ${note.map((n: any) => {
-                                            const avg = calculateFinal(n.intra, n.final, n.repri_intra, n.repri_final)
-                                            return `<tr><td>${n.matiere}</td><td>${n.intra || '-'}</td><td>${n.repri_intra || '-'}</td><td>${n.final || '-'}</td><td>${n.repri_final || '-'}</td><td>${avg}</td></tr>`
-                                        }).join('')}
-                                        <tr class="total-row"><td>Total</td><td>${totalIntra}</td><td>-</td><td>${totalFinal}</td><td>-</td><td>${((totalIntra + totalFinal) / (note.length * 2)).toFixed(2)}</td></tr>
+                                        ${note.map((n: any) => `<tr><td>${n.matiere}</td><td>${n.intra ?? '-'}</td><td>${n.repri_intra ?? '-'}</td><td>${n.final ?? '-'}</td><td>${n.repri_final ?? '-'}</td><td>${n.final_score}</td><td>${n.result_status}</td></tr>`).join('')}
                                     </tbody>
                                 </table>
                             `
@@ -1147,16 +902,16 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                     </button>
                     <button
                         onClick={() => {
-                            const headers = ['Matière', 'Note Intra', 'Reprise Intra', 'Note Finale', 'Reprise Finale', 'Moyenne']
+                            const headers = ['Matière', 'Note Intra', 'Reprise Intra', 'Note Finale', 'Reprise Finale', 'Total', 'Résultat']
                             const rows = note.map((n: any) => [
                                 n.matiere || '',
                                 String(n.intra || '-'),
                                 String(n.repri_intra || '-'),
                                 String(n.final || '-'),
                                 String(n.repri_final || '-'),
-                                calculateFinal(n.intra, n.final, n.repri_intra, n.repri_final),
+                                String(n.final_score ?? 0),
+                                String(n.result_status ?? ''),
                             ])
-                            rows.push(['Total', String(totalIntra), '-', String(totalFinal), '-', ((totalIntra + totalFinal) / (note.length * 2)).toFixed(2)])
                             const studentName = `${fullname[0]?.last_name || ''}_${fullname[0]?.first_name || ''}`
                             exportToCSV(headers, rows, `notes_${studentName}_s${session}_y${year}`)
                         }}
@@ -1176,13 +931,9 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                                     <p><strong>Date:</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
                                 </div>
                                 <table>
-                                    <thead><tr><th>Matière</th><th>Note Intra</th><th>Reprise Intra</th><th>Note Finale</th><th>Reprise Finale</th><th>Moyenne</th></tr></thead>
+                                    <thead><tr><th>Matière</th><th>Note Intra</th><th>Reprise Intra</th><th>Note Finale</th><th>Reprise Finale</th><th>Total</th><th>Résultat</th></tr></thead>
                                     <tbody>
-                                        ${note.map((n: any) => {
-                                            const avg = calculateFinal(n.intra, n.final, n.repri_intra, n.repri_final)
-                                            return `<tr><td>${n.matiere}</td><td>${n.intra || '-'}</td><td>${n.repri_intra || '-'}</td><td>${n.final || '-'}</td><td>${n.repri_final || '-'}</td><td>${avg}</td></tr>`
-                                        }).join('')}
-                                        <tr class="total-row"><td>Total</td><td>${totalIntra}</td><td>-</td><td>${totalFinal}</td><td>-</td><td>${((totalIntra + totalFinal) / (note.length * 2)).toFixed(2)}</td></tr>
+                                        ${note.map((n: any) => `<tr><td>${n.matiere}</td><td>${n.intra ?? '-'}</td><td>${n.repri_intra ?? '-'}</td><td>${n.final ?? '-'}</td><td>${n.repri_final ?? '-'}</td><td>${n.final_score}</td><td>${n.result_status}</td></tr>`).join('')}
                                     </tbody>
                                 </table>
                             `
@@ -1207,22 +958,17 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                                 <th className="px-4 py-3 text-center">Reprise Intra</th>
                                 <th className="px-4 py-3 text-center">Note Finale</th>
                                 <th className="px-4 py-3 text-center">Reprise Finale</th>
-                                <th className="px-4 py-3 text-center">Moyenne</th>
+                                <th className="px-4 py-3 text-center">Total / 100</th>
+                                <th className="px-4 py-3 text-center">Résultat</th>
                             </tr>
                         </thead>
                         <tbody>
                             {note.map((not, index) => {
-                                const moyenne = calculateFinal(not.intra, not.final, not.repri_intra, not.repri_final);
-                                const moyenneNum = parseFloat(moyenne);
-                                let statusColor = 'bg-red-50';
-                                let statusText = 'text-red-700';
-                                if (moyenneNum >= 70) {
-                                    statusColor = 'bg-green-50';
-                                    statusText = 'text-green-700';
-                                } else if (moyenneNum >= 50) {
-                                    statusColor = 'bg-amber-50';
-                                    statusText = 'text-amber-700';
-                                }
+                                const statusColor = not.result_status === 'passed'
+                                    ? 'bg-green-50 text-green-700'
+                                    : not.result_status === 'redo'
+                                        ? 'bg-amber-50 text-amber-700'
+                                        : 'bg-red-50 text-red-700'
 
                                 return (
                                     <tr
@@ -1232,59 +978,68 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                                         <td className="px-4 py-3 font-medium text-gray-800">{not.matiere}</td>
                                         <td className="px-4 py-3 text-center">
                                             <span className="inline-block bg-blue-100 text-blue-900 font-semibold px-3 py-1 rounded-full">
-                                                {not.intra || '-'}
+                                                {not.intra ?? '-'}
                                             </span>
                                         </td>
                                         <td className="px-4 py-3 text-center">
-                                            {not.repri_intra ? (
+                                            {role !== 'admin' && role !== 'administration' ? (
+                                                <span>{not.repri_intra ?? '-'}</span>
+                                            ) : not.repri_intra !== null && not.repri_intra !== undefined ? (
                                                 <span className="inline-block bg-orange-100 text-orange-900 font-semibold px-3 py-1 rounded-full">
                                                     {not.repri_intra}
                                                 </span>
-                                            ) : (
+                                            ) : not.result_status !== 'passed' ? (
                                                 <RepriseButton
                                                     score={not.intra}
-                                                    repriseScore={not.repri_intra}
+                                                    repriseScore={not.repri_intra ?? 0}
                                                     studentName={`${fullname[0]?.last_name} ${fullname[0]?.first_name}`}
                                                     matiere={not.matiere}
                                                     repriseType="intra"
-                                                    examId={not.id}
+                                                    examId={not.source_exam_id}
                                                     studentId={id}
                                                     session={not.session}
-                                                    year={not.year}
+                                                    year={not.year_study}
                                                     tabl="exam"
                                                     onSuccess={handleRepriseSuccess}
                                                 />
-                                            )}
+                                            ) : <span>-</span>}
                                         </td>
                                         <td className="px-4 py-3 text-center">
                                             <span className="inline-block bg-blue-100 text-blue-900 font-semibold px-3 py-1 rounded-full">
-                                                {not.final || '-'}
+                                                {not.final ?? '-'}
                                             </span>
                                         </td>
                                         <td className="px-4 py-3 text-center">
-                                            {not.repri_final ? (
+                                            {role !== 'admin' && role !== 'administration' ? (
+                                                <span>{not.repri_final ?? '-'}</span>
+                                            ) : not.repri_final !== null && not.repri_final !== undefined ? (
                                                 <span className="inline-block bg-orange-100 text-orange-900 font-semibold px-3 py-1 rounded-full">
                                                     {not.repri_final}
                                                 </span>
-                                            ) : (
+                                            ) : not.result_status !== 'passed' ? (
                                                 <RepriseButton
                                                     score={not.final}
-                                                    repriseScore={not.repri_final}
+                                                    repriseScore={not.repri_final ?? 0}
                                                     studentName={`${fullname[0]?.last_name} ${fullname[0]?.first_name}`}
                                                     matiere={not.matiere}
                                                     repriseType="final"
-                                                    examId={not.id}
+                                                    examId={not.source_exam_id}
                                                     studentId={id}
                                                     session={not.session}
-                                                    year={not.year}
+                                                    year={not.year_study}
                                                     tabl="exam"
                                                     onSuccess={handleRepriseSuccess}
                                                 />
-                                            )}
+                                            ) : <span>-</span>}
                                         </td>
                                         <td className={`px-4 py-3 text-center`}>
-                                            <span className={`inline-block ${statusColor} ${statusText} font-bold px-3 py-1 rounded-full`}>
-                                                {moyenne}
+                                            <span className={`inline-block font-bold px-3 py-1 rounded-full ${statusColor}`}>
+                                                {not.final_score}
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-3 text-center">
+                                            <span className={`inline-block font-semibold px-3 py-1 rounded-full ${statusColor}`}>
+                                                {not.result_status === 'passed' ? 'Réussi' : not.result_status === 'redo' ? 'À refaire' : 'Échec'}
                                             </span>
                                         </td>
                                     </tr>
@@ -1297,8 +1052,8 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                                 <td className="px-4 py-3 text-center">-</td>
                                 <td className="px-4 py-3 text-center">{totalFinal}</td>
                                 <td className="px-4 py-3 text-center">-</td>
-                                <td className="px-4 py-3 text-center">
-                                    {((totalIntra + totalFinal) / (note.length * 2)).toFixed(2)}
+                                <td className="px-4 py-3 text-center" colSpan={2}>
+                                    Résultats confirmés: {note.length}
                                 </td>
                             </tr>
                         </tbody>
@@ -1309,37 +1064,6 @@ export function ReadNote({ session, year, id }: TeacherInputProps) {
                     <p className="text-lg">Aucune note disponible pour cet étudiant</p>
                 </div>
             )}
-        </div>
-    )
-}
-
-export function CalculSession({ intra, final, repri_final, repri_intra }: NoteProps) {
-    const [fin, setFin] = useState<number>(0)
-    const [int, setInt] = useState<number>(0)
-
-    useEffect(() => {
-        if (intra > (repri_intra || 0)) setInt(intra)
-        else if (intra < (repri_intra || 0)) setInt(repri_intra)
-        else setInt(intra)
-
-        if (final > (repri_final || 0)) setFin(final)
-        else if (final < (repri_final || 0)) setFin(repri_final)
-        else setFin(final)
-    }, [intra, final, repri_intra, repri_final])
-
-    const moyenne = ((fin + int) / 2).toFixed(2);
-    const moyenneNum = parseFloat(moyenne);
-
-    let statusColor = 'text-red-600 font-bold';
-    if (moyenneNum >= 70) {
-        statusColor = 'text-green-600 font-bold';
-    } else if (moyenneNum >= 50) {
-        statusColor = 'text-amber-600 font-bold';
-    }
-
-    return (
-        <div className={`text-center ${statusColor} px-3 py-1 bg-gray-100 rounded-lg`}>
-            {moyenne}
         </div>
     )
 }

@@ -8,6 +8,7 @@ interface InputProps {
   required?: boolean
   error?: string
   placeholder?: string
+  readOnly?: boolean
 }
 
 export default function Input({
@@ -18,7 +19,8 @@ export default function Input({
   onChange,
   required = false,
   error,
-  placeholder
+  placeholder,
+  readOnly = false
 }: InputProps) {
   return (
     <div className="flex flex-col w-full mb-5">
@@ -31,6 +33,7 @@ export default function Input({
         name={name}
         value={value}
         onChange={onChange}
+        readOnly={readOnly}
         placeholder={placeholder || label}
         required={required}
         className={`

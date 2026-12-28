@@ -746,9 +746,9 @@ export default function ServicesDivers() {
     ...reportPayments.map((payment) => payment.service_name).filter((name): name is string => Boolean(name)),
     ...reportRepriseItems.map((item) => item.matiere),
   ])].sort((left, right) => left.localeCompare(right)), [reportRows, reportPayments, reportRepriseItems]);
-  const filteredReportRepriseItems = reportRepriseItems.filter((item) =>
-    reportTypeFilter === "all" || reportTypeFilter === "reprise"
-  ).filter((item) => !reportActivityFilter || item.matiere === reportActivityFilter);
+  const filteredReportRepriseItems = reportTypeFilter === "services"
+    ? []
+    : reportRepriseItems.filter((item) => !reportActivityFilter || item.matiere === reportActivityFilter);
   const repriseReceiptTotals = new Map(
     filteredReportRows
       .filter((row) => row.type === "Reprise")

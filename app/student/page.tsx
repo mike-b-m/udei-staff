@@ -39,23 +39,23 @@ function StudentAccountForm({ email, onCreated }: { email: string; onCreated: ()
             const rand = Math.floor(Math.random() * 9999).toString().padStart(4, '0')
             const student_code = `${prefix}-${year}-${rand}`
 
-            const { error: insertError } = await supabase.from('student').insert({
+            const { data: insertedStudent, error: insertError } = await supabase.from('student').insert({
                 ...form,
                 email,
                 student_code,
                 enroll_date: new Date().toISOString().slice(0, 10),
                 academy: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`
-            })
+            }).select('id').single()
             if (insertError) throw insertError
 
-            // Create student_status record
-            await supabase.from('student_status').insert({
-                student_id: (await supabase.from('student').select('id').eq('email', email).single()).data?.id,
+            const { error: statusError } = await supabase.from('student_status').upsert({
+                student_id: insertedStudent.id,
                 year_study: 1,
                 enroll_year: new Date().toISOString().slice(0, 10),
                 academic_year: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
                 faculty: form.faculty
-            })
+            }, { onConflict: 'student_id' })
+            if (statusError) throw statusError
 
             onCreated()
         } catch (err: any) {
@@ -507,20 +507,25 @@ export default function Student_dashboard(){
 
             const [programRes, statusRes, paymentRes, gradeRes] = await Promise.all([
                 supabase.from('course_program_catalog').select('*').eq('faculty', faculty),
-                supabase.from('student_status').select('id,student_id,year_study').eq('student_id', studentId),
-                supabase.from('student_payment').select('*').eq('student_id', studentId).maybeSingle(),
-                supabase.from('exam').select('*').eq('student_id', studentId),
+                supabase.from('student_status').select('id,student_id,year_study,academic_year').eq('student_id', studentId).order('id', { ascending: false }),
+                supabase.from('student_payment').select('*').eq('student_id', studentId).order('id', { ascending: false }),
+                supabase.from('exam_final').select('*').eq('student_id', studentId),
             ])
 
             if (programRes.data) setProgram(programRes.data)
             if (statusRes.data) setStatus(statusRes.data)
-            if (paymentRes.data) setPaymentRecord(paymentRes.data)
+            const latestStatus = statusRes.data?.[0]
+            const currentPayment = paymentRes.data?.find(payment =>
+                Number(payment.year_study) === Number(latestStatus?.year_study)
+                && payment.academic_year === latestStatus?.academic_year
+            ) ?? paymentRes.data?.[0]
+            if (currentPayment) setPaymentRecord(currentPayment)
             if (gradeRes.data) {
                 setGrades(gradeRes.data)
                 // Calculate GPA
                 const entries: GradeEntry[] = gradeRes.data.map((g: any) => {
-                    const score = g.reprise ?? g.final ?? 0
-                    const course = programRes.data?.find((p: any) => p.courses === g.matière)
+                    const score = g.final_score ?? 0
+                    const course = programRes.data?.find((p: any) => p.courses === g.matiere)
                     return { score: Number(score), credits: Number(course?.credit) || 3 }
                 })
                 setGpa(calculateGPA(entries))
@@ -636,7 +641,7 @@ export default function Student_dashboard(){
                                 <div className="text-sm text-gray-500 font-semibold mb-2">Matières</div>
                                 <div className="text-2xl font-bold text-purple-600">{grades.length}</div>
                                 <div className="text-xs text-gray-400 mt-2">
-                                    {grades.filter(g => (g.reprise ?? g.final ?? 0) >= 50).length} réussie(s)
+                                    {grades.filter(g => g.result_status === 'passed').length} réussie(s)
                                 </div>
                             </div>
                         </div>
@@ -752,7 +757,7 @@ export default function Student_dashboard(){
                                     {status.length > 0 ? (
                                         status.map((stat: any) => (
                                             <div key={stat.id} className="bg-linear-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border-2 border-blue-100">
-                                                <ReadNote year={stat.year_study} session={1} id={stat.student_id} matiere={''} faculty={userX[0]?.faculty} name=""/>
+                                                <ReadNote year={stat.year_study} session={1} id={stat.student_id} matiere={''} faculty={userX[0]?.faculty} academicYear={stat.academic_year} name=""/>
                                             </div>
                                         ))
                                     ) : (
@@ -775,7 +780,7 @@ export default function Student_dashboard(){
                                     {status.length > 0 ? (
                                         status.map((stat: any) => (
                                             <div key={stat.id} className="bg-linear-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border-2 border-blue-100">
-                                                <ReadNote year={stat.year_study} session={2} id={stat.student_id} matiere={''} faculty={userX[0]?.faculty} name=""/>
+                                                <ReadNote year={stat.year_study} session={2} id={stat.student_id} matiere={''} faculty={userX[0]?.faculty} academicYear={stat.academic_year} name=""/>
                                             </div>
                                         ))
                                     ) : (

@@ -2,7 +2,8 @@
 import { supabase } from "@/app/component/db";
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
-import TheacherInput, { ReadNote, Readsession, TeacherSession, TheacherInput2 } from "@/app/component/teacher/teacher";
+import TheacherInput, { Readsession, TeacherSession } from "@/app/component/teacher/teacher";
+import ExamApprovalPanel from "@/app/component/teacher/ExamApprovalPanel";
  import { useFaculties } from '@/app/component/student-infos/useFaculties'
 
 
@@ -23,6 +24,7 @@ export default function Teacher() {
     const [intra, setIntra] = useState(false)
     const [read, setRead] = useState(false)
     const [sessionTab, setSessionTab] = useState(true)
+    const [approvalTab, setApprovalTab] = useState(false)
     const [loading, setLoading] = useState(false)
 
     const [student, setStudent] = useState<any[]>([])
@@ -246,25 +248,16 @@ export default function Teacher() {
                 {/* Tab Navigation */}
                 <div className="bg-white rounded-2xl p-2 mb-6 shadow-sm border border-gray-100 flex flex-wrap gap-2">
                     <button
-                        onClick={() => { setIntra(true); setRead(false); setSessionTab(false); }}
-                        className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${intra && !read && !sessionTab
+                        onClick={() => { setIntra(false); setRead(false); setSessionTab(false); setApprovalTab(false); }}
+                        className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${!intra && !read && !sessionTab && !approvalTab
                             ? 'bg-linear-to-r from-blue-600 to-blue-500 text-white shadow-md'
                             : 'text-gray-700 hover:bg-gray-100'
                             }`}
                     >
-                        Note Intra
+                        Notes (Devoir / Intra / Final)
                     </button>
                     <button
-                        onClick={() => { setIntra(false); setRead(false); setSessionTab(false); }}
-                        className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${!intra && !read && !sessionTab
-                            ? 'bg-linear-to-r from-blue-600 to-blue-500 text-white shadow-md'
-                            : 'text-gray-700 hover:bg-gray-100'
-                            }`}
-                    >
-                        Note Finale
-                    </button>
-                    <button
-                        onClick={() => { setSessionTab(true); setIntra(false); setRead(false); }}
+                        onClick={() => { setSessionTab(true); setIntra(false); setRead(false); setApprovalTab(false); }}
                         className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${sessionTab
                             ? 'bg-linear-to-r from-blue-600 to-blue-500 text-white shadow-md'
                             : 'text-gray-700 hover:bg-gray-100'
@@ -273,13 +266,22 @@ export default function Teacher() {
                         Session
                     </button>
                     <button
-                        onClick={() => { setRead(true); setIntra(false); setSessionTab(false); }}
+                        onClick={() => { setRead(true); setIntra(false); setSessionTab(false); setApprovalTab(false); }}
                         className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${read
                             ? 'bg-linear-to-r from-blue-600 to-blue-500 text-white shadow-md'
                             : 'text-gray-700 hover:bg-gray-100'
                             }`}
                     >
                         Consultation
+                    </button>
+                    <button
+                        onClick={() => { setApprovalTab(true); setRead(false); setIntra(false); setSessionTab(false); }}
+                        className={`flex-1 px-6 py-3 rounded-xl font-semibold transition ${approvalTab
+                            ? 'bg-linear-to-r from-emerald-600 to-emerald-500 text-white shadow-md'
+                            : 'text-gray-700 hover:bg-gray-100'
+                            }`}
+                    >
+                        Vérifier les notes
                     </button>
                 </div>
 
@@ -298,51 +300,8 @@ export default function Teacher() {
                 )}
 
                 {/* Content Sections */}
-                {faculty && (
+                {faculty && !approvalTab && (
                     <div>
-                        {/* Intra Notes Section */}
-                        {intra && !sessionTab && (
-                            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-                                <div className="bg-linear-to-r from-blue-600 to-blue-500 text-white p-4">
-                                    <h3 className="text-lg font-semibold">Saisie des Notes Intra</h3>
-                                </div>
-                                <div className="p-6">
-                                    {loading ? (
-                                        <div className="text-center py-8">
-                                            <p className="text-gray-500">Chargement...</p>
-                                        </div>
-                                    ) : student.length > 0 ? (
-                                        <div className="space-y-2">
-                                            {/* Header */}
-                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-gray-50 rounded-lg font-semibold text-gray-700">
-                                                <div>Nom et Prénom</div>
-                                                <div className="text-center">Note</div>
-                                                <div className="text-center">Action</div>
-                                            </div>
-                                            {/* Student Rows */}
-                                            {student.map((exa: any, index) => (
-                                                <div key={exa.id} className={`p-4 rounded-lg ${index % 2 === 0 ? 'bg-blue-50' : 'bg-white'} border border-gray-100`}>
-                                                    <TheacherInput
-                                                        faculty={search}
-                                                        session={search4}
-                                                        year={search3}
-                                                        name={''}
-                                                        matiere={faculty}
-                                                        id={exa.student_id}
-                                                        passgrade={program.find((course) => course.courses === faculty)?.pass_grade ?? null}
-                                                    />
-                                                </div>
-                                            ))}
-                                        </div>
-                                    ) : (
-                                        <div className="text-center py-8 text-gray-500">
-                                            Aucun étudiant trouvé avec les critères sélectionnés
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        )}
-
                         {/* Final Notes Section */}
                         {!intra && !read && !sessionTab && (
                             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -357,10 +316,11 @@ export default function Teacher() {
                                     ) : fullname && fullname.length > 0 ? (
                                         <div className="space-y-2">
                                             {/* Header */}
-                                            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 p-4 bg-gray-50 rounded-lg font-semibold text-gray-700">
+                                            <div className="grid grid-cols-1 md:grid-cols-5 gap-4 p-4 bg-gray-50 rounded-lg font-semibold text-gray-700">
                                                 <div>Nom et Prénom</div>
-                                                <div className="text-center">Note Intra</div>
-                                                <div className="text-center">Note Finale</div>
+                                                <div className="text-center">Devoir / 10</div>
+                                                <div className="text-center">Intra / 45</div>
+                                                <div className="text-center">Final / 45</div>
                                                 <div className="text-center">Action</div>
                                             </div>
                                             {/* Student Rows */}
@@ -368,13 +328,15 @@ export default function Teacher() {
                                                 const studentStatus = student.find(s => s.student_id === studentInfo.id);
                                                 return (
                                                     <div key={studentInfo.id} className={`p-4 rounded-lg ${index % 2 === 0 ? 'bg-blue-50' : 'bg-white'} border border-gray-100`}>
-                                                        <TheacherInput2
-                                                            faculty={search}
-                                                            session={search4}
-                                                            year={search3}
+                                                        <TheacherInput
+                                                            faculty={facultyFilter || search}
+                                                            session={sessionFilter || search4}
+                                                            year={yearFilter || search3}
                                                             name={`${studentInfo.last_name} ${studentInfo.first_name}`}
                                                             matiere={faculty}
                                                             id={studentInfo.id}
+                                                            academicYear={studentStatus?.academic_year ?? null}
+                                                            passgrade={program.find((course) => course.courses === faculty)?.pass_grade ?? null}
                                                         />
                                                     </div>
                                                 );
@@ -384,6 +346,13 @@ export default function Teacher() {
                                         <div className="text-center py-8 text-gray-500">
                                             Aucun étudiant trouvé avec les critères sélectionnés
                                         </div>
+                                    )}
+                                    {approvalTab && (
+                                        <ExamApprovalPanel
+                                            faculty={facultyFilter || search}
+                                            year={yearFilter || search3}
+                                            session={sessionFilter || search4}
+                                        />
                                     )}
                                 </div>
                             </div>
@@ -495,6 +464,7 @@ export default function Teacher() {
                                                 id={selectedStudent.student_id}
                                                 name={selectedStudent.full_name}
                                                 matiere={faculty}
+                                                academicYear={selectedStudent.academic_year ?? null}
                                             />
                                         ) : (
                                             <div className="text-center py-8 text-gray-500">

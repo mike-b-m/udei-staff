@@ -19,6 +19,7 @@ interface PaymentReportRow {
   amount: number | string | null
   balance: number | string | null
   level: number | string | null
+  academic_year?: string | null
   student_id: number | null
   insert_by: string | null
   studentName: string
@@ -26,6 +27,9 @@ interface PaymentReportRow {
   insertedBy: string
   method?: string | null
 }
+
+const formatPaymentYear = (payment: Pick<PaymentReportRow, 'level' | 'academic_year'>) =>
+  `${payment.level ?? '-'}${payment.academic_year ? ` · ${payment.academic_year}` : ''}`
 
 type ReportPeriod = 'day' | 'week' | 'month' | 'custom'
 
@@ -92,10 +96,10 @@ export default function ReportsPage() {
   const fetchReportData = useCallback(async () => {
     const [studentsRes, paymentsRes, spendRes, statusRes, studentPaymentsRes] = await Promise.all([
       supabase.from('student').select('id, first_name, last_name, faculty'),
-      supabase.from('payment_history').select('id, created_at, amount, balance, student_id, insert_by, level,method').order('created_at', { ascending: false }),
+      supabase.from('payment_history').select('id, created_at, amount, balance, student_id, insert_by, level, academic_year, method').order('created_at', { ascending: false }),
       supabase.from('spent_in_company').select('amount'),
-      supabase.from('student_status').select('id, student_id, year_study, is_active').order('id', { ascending: false }),
-      supabase.from('student_payment').select('id, student_id, balance').order('id', { ascending: false }),
+      supabase.from('student_status').select('id, student_id, year_study, academic_year, is_active').order('id', { ascending: false }),
+      supabase.from('student_payment').select('id, student_id, balance, year_study, academic_year').order('id', { ascending: false }),
     ])
 
     if (studentsRes.error || paymentsRes.error || spendRes.error || statusRes.error || studentPaymentsRes.error) {
@@ -107,16 +111,23 @@ export default function ReportsPage() {
     const students = studentsRes.data || []
     const payments = paymentsRes.data || []
     const spends = spendRes.data || []
-    const latestStatusByStudentId = new Map<number, { year_study: number | null; is_active: boolean | null }>()
+    const latestStatusByStudentId = new Map<number, { year_study: number | null; academic_year: string | null; is_active: boolean | null }>()
     for (const status of statusRes.data || []) {
       if (status.student_id !== null && !latestStatusByStudentId.has(status.student_id)) {
-        latestStatusByStudentId.set(status.student_id, { year_study: status.year_study, is_active: status.is_active })
+        latestStatusByStudentId.set(status.student_id, { year_study: status.year_study, academic_year: status.academic_year, is_active: status.is_active })
       }
     }
     const latestBalanceByStudentId = new Map<number, number | string | null>()
+    const currentBalanceMatched = new Set<number>()
     for (const payment of studentPaymentsRes.data || []) {
-      if (payment.student_id !== null && !latestBalanceByStudentId.has(payment.student_id)) {
+      if (payment.student_id === null) continue
+      const status = latestStatusByStudentId.get(payment.student_id)
+      const isCurrent = status
+        && Number(payment.year_study) === Number(status.year_study)
+        && payment.academic_year === status.academic_year
+      if ((isCurrent && !currentBalanceMatched.has(payment.student_id)) || !latestBalanceByStudentId.has(payment.student_id)) {
         latestBalanceByStudentId.set(payment.student_id, payment.balance)
+        if (isCurrent) currentBalanceMatched.add(payment.student_id)
       }
     }
     const profileIds = [...new Set(payments.map(payment => payment.insert_by).filter((id): id is string => Boolean(id)))]
@@ -142,6 +153,7 @@ export default function ReportsPage() {
       return {
         ...payment,
         level: payment.level ?? latestStatusByStudentId.get(payment.student_id ?? -1)?.year_study ?? null,
+        academic_year: payment.academic_year,
         studentName: student ? `${student.first_name || ''} ${student.last_name || ''}`.trim() || `Étudiant #${student.id}` : `Étudiant #${payment.student_id ?? 'inconnu'}`,
         faculty: student?.faculty || 'Non renseignée',
         insertedBy: profile?.full_name || profile?.email || 'Non renseigné',
@@ -324,7 +336,7 @@ export default function ReportsPage() {
           new Date(payment.created_at).toLocaleString('fr-FR'),
           payment.studentName,
           payment.faculty,
-          payment.level == null ? '-' : String(payment.level),
+          formatPaymentYear(payment),
           `$${(Number(payment.amount) || 0).toLocaleString()} HT`,
           `$${(Number(payment.balance) || 0).toLocaleString()} HT`,
           payment.method || '-',
@@ -422,7 +434,7 @@ export default function ReportsPage() {
       ? `<section class="chart-section"><h2>Revenus par faculté</h2><div class="chart">${chartRows}</div></section>`
       : ''
     const facultyRows = periodFacultyStats.map(stat => `<tr><td>${escapeHtml(stat.faculty)}</td><td class="number">${stat.students}</td><td class="number">${stat.paid}</td><td class="number">${stat.unpaid}</td><td class="number">$${stat.revenue.toLocaleString()} HT</td></tr>`).join('')
-    const tableRows = periodPayments.map(payment => `<tr><td>${escapeHtml(new Date(payment.created_at).toLocaleString('fr-FR'))}</td><td>${escapeHtml(payment.studentName)}</td><td>${escapeHtml(payment.faculty)}</td><td>${escapeHtml(payment.level ?? '-')}</td><td class="number">$${(Number(payment.amount) || 0).toLocaleString()} HT</td><td class="number">$${(Number(payment.balance) || 0).toLocaleString()} HT</td><td>${escapeHtml(payment.method)}</td><td>${escapeHtml(payment.insertedBy)}</td></tr>`).join('')
+    const tableRows = periodPayments.map(payment => `<tr><td>${escapeHtml(new Date(payment.created_at).toLocaleString('fr-FR'))}</td><td>${escapeHtml(payment.studentName)}</td><td>${escapeHtml(payment.faculty)}</td><td>${escapeHtml(formatPaymentYear(payment))}</td><td class="number">$${(Number(payment.amount) || 0).toLocaleString()} HT</td><td class="number">$${(Number(payment.balance) || 0).toLocaleString()} HT</td><td>${escapeHtml(payment.method)}</td><td>${escapeHtml(payment.insertedBy)}</td></tr>`).join('')
     const printWindow = window.open('', '_blank', 'width=1100,height=800')
     if (!printWindow) return
     printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${escapeHtml(reportTitle)}</title><style>
@@ -457,7 +469,7 @@ export default function ReportsPage() {
         new Date(payment.created_at).toLocaleString('fr-FR'),
         payment.studentName,
         payment.faculty,
-        payment.level ?? '-',
+        formatPaymentYear(payment),
         Number(payment.amount) || 0,
         Number(payment.balance) || 0,
         payment.method,
@@ -650,7 +662,7 @@ export default function ReportsPage() {
                   <td className="whitespace-nowrap px-5 py-3 text-gray-600">{new Date(payment.created_at).toLocaleString('fr-FR')}</td>
                   <td className="px-5 py-3 font-medium text-gray-900">{payment.studentName}</td>
                   <td className="px-5 py-3 text-gray-700">{payment.faculty}</td>
-                  <td className="px-5 py-3 text-center text-gray-700">{payment.level ?? '-'}</td>
+                  <td className="px-5 py-3 text-center text-gray-700">{formatPaymentYear(payment)}</td>
                   <td className="whitespace-nowrap px-5 py-3 text-right font-semibold text-emerald-700">${(Number(payment.amount) || 0).toLocaleString()} HT</td>
                   <td className="whitespace-nowrap px-5 py-3 text-right text-gray-700">${(Number(payment.balance) || 0).toLocaleString()} HT</td>
                   <td className="px-5 py-3 text-gray-700">{payment.method}</td>

@@ -6,6 +6,7 @@ import Link from "next/link"
 const STUDENT_NAV_ITEMS = [
   { href: '/student', label: 'Tableau de Bord', icon: 'home' },
   { href: '/student/lessons', label: 'Mes Cours', icon: 'lessons' },
+  { href: '/student/schedule', label: 'Mon Horaire', icon: 'lessons' },
   { href: '/student/exam', label: 'Examens', icon: 'exam' },
   { href: '/student/profile', label: 'Mon Profil', icon: 'profile' },
 ]

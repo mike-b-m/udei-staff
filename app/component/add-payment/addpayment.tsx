@@ -9,20 +9,17 @@ import { exportToCSV, printHTML } from "../export/exportUtils"
 import { Scanner } from "@yudiel/react-qr-scanner"
 import { QRCodeSVG } from 'qrcode.react';
 import { renderToStaticMarkup } from 'react-dom/server'
+import { getAcademicStartYear, getAcademicYearLabel } from "@/app/lib/student-intake"
+import { useAuth } from "../provider/AuthProvider"
 
 // ============ TYPES ============
 interface PaymentProps {
   id: number
-  history: PaymentRecord[]
   balance: number
   discount: number 
   price: number
+  canManageAdjustments: boolean
   onSuccess?: () => void
-  v_1: number
-  v_2: number
-  remise: number
-  student_id: number | null
-  level:number| null
 }
 
 interface PaymentRecord {
@@ -258,6 +255,7 @@ interface Faculty {
   id: number
   faculty: string
   price: number
+  duration_years?: number | null
 }
 
 interface User {
@@ -283,6 +281,11 @@ interface StudentPayment {
   v_2?: boolean | null
   v_3?: boolean | null
   level?: number | string | null
+  academic_year?: string | null
+  year_study?: number | string | null
+  installment_1?: number | null
+  installment_2?: number | null
+  installment_3?: number | null
   is_active?: boolean | null
 }
 
@@ -350,7 +353,7 @@ const Toast = ({ type, message, onClose }: { type: Toast['type']; message: strin
 }
 
 // ============ PAYMENT FORM ============
-export default function Pay({ id,student_id, history, balance,level, discount,remise, price,v_1, v_2, onSuccess }: PaymentProps) {
+export default function Pay({ id, balance, discount, price, canManageAdjustments, onSuccess }: PaymentProps) {
   const [amount, setAmount] = useState<number>(0)
   const [loading, setLoading] = useState(false)
   const [errors, setErrors] = useState<{ [key: string]: string }>({})
@@ -365,7 +368,7 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
   const numBalance = toNumber(balance)
   const numPrice = toNumber(price)
   const numDiscount = toNumber(discount)
-  const newPrice = roundCurrency(numPrice - numDiscount + priceIncrease)
+  const newPrice = roundCurrency(numPrice + priceIncrease)
   const remainingBalance = roundCurrency(numBalance - amount)
 
   const validatePayment = useCallback((): boolean => {
@@ -385,61 +388,14 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
 
   const handlePayment = async () => {
     if (!validatePayment()) return
-    if (student_id === null) {
-      setToast({
-        id: Date.now().toString(),
-        type: 'error',
-        message: "Impossible d’enregistrer le paiement sans identifiant étudiant."
-      })
-      return
-    }
-
     setLoading(true)
     try {
-      const date = new Date()
-      const newRecord: PaymentRecord = {
-        date,
-        amount,
-        balance: remainingBalance,
-        method: methode
-      }
-
-      const updatedHistory = history ? [...history, newRecord] : [newRecord]
-
-      const { error } = await supabase
-        .from('student_payment')
-        .update({
-          balance: remainingBalance,
-          payment_history: updatedHistory,
-          v_1: v_1 <= ((price-remise)-remainingBalance) ? true : false,
-            v_2: v_2 +v_1 <= ((price-remise)-remainingBalance) ? true : false,
-            v_3: remainingBalance === 0 ? true : false,
-        })
-        .eq('id', id)
-      if (error) throw error
-
-      const { error: historyError } = await supabase
-        .from('payment_history')
-        .insert({
-          amount,
-          balance: remainingBalance,
-          student_id: student_id,
-          level: level,
-          method: methode,
-        })
-
-      if (historyError) {
-        setToast({
-          id: Date.now().toString(),
-          type: 'error',
-          message: `Le paiement a été enregistré, mais l’historique comptable n’a pas été mis à jour : ${historyError.message}`
-        })
-        setAmount(0)
-        setShowConfirm(false)
-        setErrors({})
-        onSuccess?.()
-        return
-      }
+      const { error } = await supabase.rpc('record_student_payment', {
+        p_payment_id: id,
+        p_amount: amount,
+        p_method: methode,
+      })
+      if (error) throw new Error(error.message)
 
       setToast({
         id: Date.now().toString(),
@@ -474,15 +430,11 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
 
     setLoading(true)
     try {
-      const { error } = await supabase
-        .from('student_payment')
-        .update({
-          discount: roundCurrency(numDiscount + studentdiscount),
-          balance: roundCurrency(numBalance - studentdiscount)
-        })
-        .eq('id', id)
-
-      if (error) throw error
+      const { error } = await supabase.rpc('apply_student_payment_discount', {
+        p_payment_id: id,
+        p_discount: studentdiscount,
+      })
+      if (error) throw new Error(error.message)
       setToast({
         id: Date.now().toString(),
         type: 'success',
@@ -511,20 +463,11 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
 
     setLoading(true)
     try {
-      const { error } = await supabase
-        .from('student_payment')
-        .update({
-          price: newPrice,
-          balance: newPrice,
-          discount: 0,
-          payment_history: [],
-          v_1: false,
-          v_2: false,
-          v_3: false,
-        })
-        .eq('id', id)
-
-      if (error) throw error
+      const { error } = await supabase.rpc('set_student_payment_price', {
+        p_payment_id: id,
+        p_new_price: newPrice,
+      })
+      if (error) throw new Error(error.message)
 
       setToast({
         id: Date.now().toString(),
@@ -628,7 +571,7 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
             <p className="text-xs text-gray-500 mt-1">{CURRENCY}</p>
           </div>
         </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          {canManageAdjustments && <div className="grid gap-3 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => {
@@ -651,9 +594,9 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
             >
               Augmenter le prix
             </button>
-          </div>
+          </div>}
 
-          {showDiscountModal && (
+          {canManageAdjustments && showDiscountModal && (
             <div
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
               onMouseDown={(event) => {
@@ -710,7 +653,7 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
             </div>
           )}
 
-          {showPriceIncreaseModal && (
+          {canManageAdjustments && showPriceIncreaseModal && (
             <div
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
               onMouseDown={(event) => {
@@ -787,7 +730,7 @@ export default function Pay({ id,student_id, history, balance,level, discount,re
                         Confirmez l’augmentation de {formatCurrency(priceIncrease)} {CURRENCY} ?
                       </p>
                       <p className="mt-1 text-sm text-amber-800">
-                        Le nouveau prix et le solde seront de {formatCurrency(newPrice)} {CURRENCY}. La réduction enregistrée sera intégrée au nouveau prix, l’historique sera réinitialisé et les versements remis à zéro.
+                        Le prix annuel sera de {formatCurrency(newPrice)} {CURRENCY}. Les paiements et l’historique existants seront conservés.
                       </p>
                     </div>
                     <div className="flex gap-3">
@@ -887,12 +830,15 @@ interface FacultyPriceExtended extends Faculty {
 }
 
 export function Price() {
+  const { role } = useAuth()
+  const isAdmin = role === 'admin'
   const [faculties, setFaculties] = useState<FacultyPriceExtended[]>([])
   const [faculty, setFaculty] = useState('')
   const [price, setPrice] = useState<number>(0)
   const [v_1, setV_1] = useState<number>(0)
   const [v_2, setV_2] = useState<number>(0)
   const [v_3, setV_3] = useState<number>(0)
+  const [durationYears, setDurationYears] = useState<number | ''>('')
   const [categorie, setCategorie] = useState('')
   const [symbol, setSymbol] = useState('HT')
   const [loading, setLoading] = useState(false)
@@ -932,12 +878,28 @@ export function Price() {
     if (!Number.isFinite(v_1) || v_1 < 0) newErrors.v_1 = 'Le versement 1 ne peut pas être négatif'
     if (!Number.isFinite(v_2) || v_2 < 0) newErrors.v_2 = 'Le versement 2 ne peut pas être négatif'
     if (!Number.isFinite(v_3) || v_3 < 0) newErrors.v_3 = 'Le versement 3 ne peut pas être négatif'
+    if (
+      typeof durationYears !== 'number' ||
+      !Number.isInteger(durationYears) ||
+      durationYears < 1 ||
+      durationYears > 20
+    ) {
+      newErrors.duration_years = 'La durée doit être comprise entre 1 et 20 ans'
+    }
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isAdmin) {
+      setToast({
+        id: Date.now().toString(),
+        type: 'error',
+        message: 'Seul un administrateur peut modifier les facultés.'
+      })
+      return
+    }
     if (!validateForm()) return
 
     setLoading(true)
@@ -948,6 +910,7 @@ export function Price() {
         v_1,
         v_2,
         v_3,
+        duration_years: durationYears,
         categorie,
         symbol
       }
@@ -988,6 +951,7 @@ export function Price() {
     setV_1(0)
     setV_2(0)
     setV_3(0)
+    setDurationYears('')
     setCategorie('')
     setSymbol('HT')
     setShowForm(false)
@@ -996,11 +960,13 @@ export function Price() {
   }
  
   const handleEdit = (fac: FacultyPriceExtended) => {
+    if (!isAdmin) return
     setFaculty(fac.faculty)
     setPrice(fac.price)
     setV_1(fac.v_1 || 0)
     setV_2(fac.v_2 || 0)
     setV_3(fac.v_3 || 0)
+    setDurationYears(fac.duration_years ?? '')
     setCategorie(fac.categorie || '')
     setSymbol(fac.symbol || 'HT')
     setEditingId(fac.id)
@@ -1008,6 +974,7 @@ export function Price() {
   }
 
   const handleDelete = async (id: number) => {
+    if (!isAdmin) return
     if (!confirm('Êtes-vous sûr de vouloir supprimer cette faculté?')) return
 
     try {
@@ -1042,7 +1009,7 @@ export function Price() {
 
       <div className="space-y-5 sm:space-y-6 p-3 sm:p-6">
         {/* Add Faculty Button/Form */}
-        {showForm ? (
+        {isAdmin && showForm ? (
           <div className="bg-white rounded-lg border-2 border-blue-200 shadow-lg p-6 animate-in fade-in slide-in-from-top duration-300">
             <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
               <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1071,6 +1038,31 @@ export function Price() {
                   placeholder="Ex: Génie Civil"
                 />
                 {errors.faculty && <p className="text-red-600 text-sm mt-1">{errors.faculty}</p>}
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Durée de la faculté (années)
+                </label>
+                <input
+                  type="number"
+                  value={durationYears}
+                  onChange={(e) => {
+                    setDurationYears(e.target.value ? Number(e.target.value) : '')
+                    if (errors.duration_years) setErrors({ ...errors, duration_years: '' })
+                  }}
+                  step="1"
+                  min="1"
+                  max="20"
+                  required
+                  className={`w-full px-4 py-2 rounded-lg border-2 focus:outline-none focus:ring-2 transition-all ${
+                    errors.duration_years
+                      ? 'border-red-500 bg-red-50 focus:ring-red-500/50'
+                      : 'border-gray-300 bg-white hover:border-gray-400 focus:border-blue-500 focus:ring-blue-500/50'
+                  }`}
+                  placeholder="Ex: 4"
+                />
+                {errors.duration_years && <p className="text-red-600 text-sm mt-1">{errors.duration_years}</p>}
               </div>
 
               <div>
@@ -1216,7 +1208,7 @@ export function Price() {
               </div>
             </form>
           </div>
-        ) : (
+        ) : isAdmin ? (
           <button
             onClick={() => setShowForm(true)}
             className="w-full px-6 py-3 bg-linear-to-r from-blue-600 to-blue-500 hover:from-blue-700 hover:to-blue-600 text-white font-semibold rounded-lg shadow-lg hover:shadow-xl transition-all flex items-center justify-center gap-2"
@@ -1226,7 +1218,7 @@ export function Price() {
             </svg>
             Ajouter une faculté
           </button>
-        )}
+        ) : null}
 
         {/* Faculties List */}
         {faculties.length > 0 ? (
@@ -1244,12 +1236,13 @@ export function Price() {
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
                     <th className="px-6 py-3 text-left text-sm font-semibold text-gray-700">Faculté</th>
+                    <th className="px-6 py-3 text-right text-sm font-semibold text-gray-700">Durée (années)</th>
                     <th className="px-6 py-3 text-left text-sm font-semibold text-gray-700">Catégorie</th>
                     <th className="px-6 py-3 text-right text-sm font-semibold text-gray-700">Prix</th>
                     <th className="px-6 py-3 text-right text-sm font-semibold text-gray-700">Versement 1</th>
                     <th className="px-6 py-3 text-right text-sm font-semibold text-gray-700">Versement 2</th>
                     <th className="px-6 py-3 text-right text-sm font-semibold text-gray-700">Versement 3</th>
-                    <th className="px-6 py-3 text-center text-sm font-semibold text-gray-700">Actions</th>
+                    {isAdmin && <th className="px-6 py-3 text-center text-sm font-semibold text-gray-700">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
@@ -1257,6 +1250,9 @@ export function Price() {
                     <tr key={fac.id} className={index % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                       <td className="px-6 py-4">
                         <p className="font-semibold text-gray-900">{fac.faculty}</p>
+                      </td>
+                      <td className="px-6 py-4 text-right text-sm text-gray-700">
+                        {fac.duration_years ?? 'À configurer'}
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-600">
                         {fac.categorie || '-'}
@@ -1273,22 +1269,24 @@ export function Price() {
                       <td className="px-6 py-4 text-right text-sm font-medium text-gray-700">
                         {formatCurrency(fac.v_3 || 0)}
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex gap-2 justify-center">
-                          <button
-                            onClick={() => handleEdit(fac)}
-                            className="px-3 py-1 bg-blue-100 hover:bg-blue-200 text-blue-700 font-medium rounded-lg transition-all text-sm"
-                          >
-                            Modifier
-                          </button>
-                          <button
-                            onClick={() => handleDelete(fac.id)}
-                            className="px-3 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-medium rounded-lg transition-all text-sm"
-                          >
-                            Supprimer
-                          </button>
-                        </div>
-                      </td>
+                      {isAdmin && (
+                        <td className="px-6 py-4">
+                          <div className="flex gap-2 justify-center">
+                            <button
+                              onClick={() => handleEdit(fac)}
+                              className="px-3 py-1 bg-blue-100 hover:bg-blue-200 text-blue-700 font-medium rounded-lg transition-all text-sm"
+                            >
+                              Modifier
+                            </button>
+                            <button
+                              onClick={() => handleDelete(fac.id)}
+                              className="px-3 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-medium rounded-lg transition-all text-sm"
+                            >
+                              Supprimer
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1323,14 +1321,27 @@ export function StudentBal({ id }: StudentIdProp) {
 
     const fetchBalance = async () => {
       try {
-        const { data, error } = await supabase
+        const [{ data: statusRows, error: statusError }, { data: paymentRows, error: paymentError }] = await Promise.all([
+          supabase
+            .from('student_status')
+            .select('year_study, academic_year')
+            .eq('student_id', id)
+            .order('id', { ascending: false }),
+          supabase
           .from('student_payment')
-          .select('balance')
+          .select('balance, year_study, academic_year')
           .eq('student_id', id)
-          .single()
+          .order('id', { ascending: false }),
+        ])
 
-        if (error) throw error
-        if (isCurrent) setBalance(toNumber(data?.balance))
+        if (statusError) throw statusError
+        if (paymentError) throw paymentError
+        const status = statusRows?.[0]
+        const payment = paymentRows?.find(row =>
+          toNumber(row.year_study) === toNumber(status?.year_study)
+          && row.academic_year === status?.academic_year
+        ) ?? paymentRows?.[0]
+        if (isCurrent) setBalance(payment ? toNumber(payment.balance) : null)
       } catch (err) {
         console.error('Error fetching balance:', err)
         if (isCurrent) {
@@ -1382,8 +1393,25 @@ const escapeHtml = (value: string | number | null | undefined) =>
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[c] ?? c)
 
-type StatusRow = { id: number; student_id: number | null; year_study: number | string | null; is_active: boolean | null }
-type PaymentRow = { id: number; student_id: number | null; balance: number | null; discount: number | null; price: number | null }// ============ STUDENTS LIST ============
+type StatusRow = {
+  id: number
+  student_id: number | null
+  year_study: number | string | null
+  academic_year: string | null
+  is_active: boolean | null
+}
+type PaymentRow = {
+  id: number
+  student_id: number | null
+  balance: number | null
+  discount: number | null
+  price: number | null
+  year_study: number | string | null
+  academic_year: string | null
+  installment_1: number | null
+  installment_2: number | null
+  installment_3: number | null
+}// ============ STUDENTS LIST ============
 export function Student_pay() {
   // Student list state
   const [students, setStudents] = useState<User[]>([])
@@ -1401,6 +1429,7 @@ export function Student_pay() {
   // Auxiliary data maps for quick lookup
   const [paymentData, setPaymentData] = useState<{ [key: number]: StudentPayment }>({})
   const [studentYearMap, setStudentYearMap] = useState<{ [key: number]: number }>({})
+  const [studentAcademicYearMap, setStudentAcademicYearMap] = useState<Record<number, string>>({})
   const [facultyPriceMap, setFacultyPriceMap] = useState<Record<string, FacultyPriceExtended>>({})
   const [exporting, setExporting] = useState(false)
   const [searchName, setSearchName] = useState('')
@@ -1478,12 +1507,12 @@ useEffect(() => {
             .range(from, to)),
         fetchAllRows<StatusRow>((from, to) =>
           supabase.from('student_status')
-            .select('id, student_id, year_study, is_active')
+            .select('id, student_id, year_study, academic_year, is_active')
             .order('id', { ascending: false })
             .range(from, to)),
         fetchAllRows<PaymentRow>((from, to) =>
           supabase.from('student_payment')
-            .select('id, student_id, balance, discount, price')
+            .select('id, student_id, balance, discount, price, year_study, academic_year, installment_1, installment_2, installment_3')
             .order('id', { ascending: false })
             .range(from, to)),
       ])
@@ -1500,25 +1529,42 @@ useEffect(() => {
 
       // Latest status row per student decides year and active state
       const yearMap: Record<number, number> = {}
+      const academicYearMap: Record<number, string> = {}
       const activeMap: Record<number, boolean> = {}
       for (const status of statusData) {
         const sid = status.student_id
         if (sid === null || activeMap[sid] !== undefined) continue
         activeMap[sid] = status.is_active !== false
         yearMap[sid] = toNumber(status.year_study)
+        if (status.academic_year) academicYearMap[sid] = status.academic_year
       }
       setStudentActiveMap(activeMap)
       setStudentYearMap(yearMap)
+      setStudentAcademicYearMap(academicYearMap)
       setYearOptions([...new Set(Object.values(yearMap).filter(y => y > 0))].sort((a, b) => a - b))
 
+      const latestStatusByStudent = new Map<number, StatusRow>()
+      for (const status of statusData) {
+        if (status.student_id !== null && !latestStatusByStudent.has(status.student_id)) {
+          latestStatusByStudent.set(status.student_id, status)
+        }
+      }
       const paymentMap: Record<number, StudentPayment> = {}
+      const currentPaymentChosen = new Set<number>()
       for (const payment of paymentRows) {
-        if (payment.student_id === null || paymentMap[payment.student_id] !== undefined) continue
-        paymentMap[payment.student_id] = {
-          ...payment,
-          balance: payment.balance ?? 0,
-          discount: payment.discount ?? 0,
-          price: payment.price ?? 0,
+        if (payment.student_id === null) continue
+        const status = latestStatusByStudent.get(payment.student_id)
+        const isCurrentYear = status
+          && toNumber(payment.year_study) === toNumber(status.year_study)
+          && payment.academic_year === status.academic_year
+        if ((isCurrentYear && !currentPaymentChosen.has(payment.student_id)) || paymentMap[payment.student_id] === undefined) {
+          paymentMap[payment.student_id] = {
+            ...payment,
+            balance: payment.balance ?? 0,
+            discount: payment.discount ?? 0,
+            price: payment.price ?? 0,
+          }
+          if (isCurrentYear) currentPaymentChosen.add(payment.student_id)
         }
       }
       setPaymentData(paymentMap)
@@ -1607,10 +1653,14 @@ if (searchTerms.length > 0) {
     const balance = payment ? Math.max(0, toNumber(payment.balance ?? 0)) : netPrice
     const paid = Math.max(0, netPrice - balance)
     
-    const installmentTotals = applyDiscountToInstallments(adjustInstallmentTotals(
-      [toNumber(facultyPrice.v_1), toNumber(facultyPrice.v_2), toNumber(facultyPrice.v_3)],
-      price
-    ), discount)
+    const savedInstallments = payment
+      ? [payment.installment_1, payment.installment_2, payment.installment_3]
+          .map(value => toNumber(value))
+      : [toNumber(facultyPrice.v_1), toNumber(facultyPrice.v_2), toNumber(facultyPrice.v_3)]
+    const installmentTotals = applyDiscountToInstallments(
+      adjustInstallmentTotals(savedInstallments, price),
+      discount
+    )
 
     const [v1Total, v2Total, v3Total] = installmentTotals
     // Calculate remaining amounts for each versement
@@ -1735,7 +1785,7 @@ const exportStudents = filteredStudents.filter(s => isStudentActive(s.id))
           return [
             `${student.last_name} ${student.first_name}`,
             student.faculty || '-',
-            `Année ${studentYearMap[student.id] || '-'}`,
+            `Année ${studentYearMap[student.id] || '-'}${studentAcademicYearMap[student.id] ? ` (${studentAcademicYearMap[student.id]})` : ''}`,
             formatCurrency(vers.netPrice),
             formatCurrency(vers.v1Total),
             formatCurrency(vers.v2Total),
@@ -1779,6 +1829,7 @@ const exportStudents = filteredStudents.filter(s => isStudentActive(s.id))
             nom: `${student.last_name} ${student.first_name}`,
             faculte: student.faculty,
             annee: studentYearMap[student.id] || 0,
+            anneeAcademique: studentAcademicYearMap[student.id] ?? '',
             totalAnnee: vers.netPrice,
             versement1: vers.v1Total,
             versement2: vers.v2Total,
@@ -1820,7 +1871,7 @@ const handlePrint = () => {
           <tr>
           <td><strong>${escapeHtml(student.last_name)} ${escapeHtml(student.first_name)}</strong></td>
 <td class="text-center">${escapeHtml(student.faculty) || '-'}</td>
-            <td class="text-center">Année ${studentYearMap[student.id] || '-'}</td>
+            <td class="text-center">Année ${studentYearMap[student.id] || '-'}${studentAcademicYearMap[student.id] ? ` (${escapeHtml(studentAcademicYearMap[student.id])})` : ''}</td>
             <td class="text-right">${formatCurrency(vers.netPrice)}</td>
             <td class="text-right">${formatCurrency(vers.v1Total)}</td>
             <td class="text-right">${formatCurrency(vers.v2Total)}</td>
@@ -2189,7 +2240,7 @@ const handlePrint = () => {
                     </td>
                     <td className="px-6 py-4 text-center">
                       <span className="inline-block px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-sm font-medium">
-                        Année {studentYearMap[student.id] || '-'}
+                        Année {studentYearMap[student.id] || '-'}{studentAcademicYearMap[student.id] ? ` · ${studentAcademicYearMap[student.id]}` : ''}
                       </span>
                     </td>
                     <td className="px-6 py-4 text-right">
@@ -2357,108 +2408,119 @@ const handlePrint = () => {
   )
 }
 
-// ============ confirmationt versement===========
-export function Confirm({ id, v_1, v_2, v_3, onSuccess }: StudentIdProp) {
-  const [verst_1, setVerst_1] = useState<boolean>(v_1 || false)
-  const [verst_2, setVerst_2] = useState<boolean>(v_2 || false)
-  const [verst_3, setVerst_3] = useState<boolean>(v_3 || false)
-  const [loading, setLoading] = useState(false)
+export function InstallmentEditor({
+  id,
+  price,
+  installment_1,
+  installment_2,
+  installment_3,
+  onSuccess,
+}: {
+  id: number
+  price: number
+  installment_1: number
+  installment_2: number
+  installment_3: number
+  onSuccess?: () => void
+}) {
+  const [amounts, setAmounts] = useState(['0', '0', '0'])
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
   const [toast, setToast] = useState<Toast | null>(null)
 
   useEffect(() => {
-    setVerst_1(v_1 || false)
-    setVerst_2(v_2 || false)
-    setVerst_3(v_3 || false)
-  }, [id, v_1, v_2, v_3])
+    setAmounts([installment_1, installment_2, installment_3].map(value => String(toNumber(value))))
+    setError('')
+  }, [id, installment_1, installment_2, installment_3])
 
-  const handleToggle = async (key: 'v_1' | 'v_2' | 'v_3', nextValue: boolean) => {
-    setLoading(true)
-    const prevState = { v_1: verst_1, v_2: verst_2, v_3: verst_3 }
-    const nextState = {
-      v_1: key === 'v_1' ? nextValue : verst_1,
-      v_2: key === 'v_2' ? nextValue : verst_2,
-      v_3: key === 'v_3' ? nextValue : verst_3,
+  const saveInstallments = async () => {
+    const parsed = amounts.map(value => Number(value))
+    if (parsed.some(value => !Number.isFinite(value) || value < 0)) {
+      setError('Chaque versement doit être un montant positif ou nul.')
+      return
+    }
+    const total = roundCurrency(parsed.reduce((sum, value) => sum + value, 0))
+    if (total !== roundCurrency(price)) {
+      setError(`Les trois versements doivent totaliser exactement ${formatCurrency(price)} ${CURRENCY}.`)
+      return
     }
 
-    setVerst_1(nextState.v_1)
-    setVerst_2(nextState.v_2)
-    setVerst_3(nextState.v_3)
-
+    setSaving(true)
+    setError('')
     try {
-      const { error } = await supabase
-        .from('student_payment')
-        .update(nextState)
-        .eq('id', id)
-
-      if (error) throw error
-
-      setToast({
-        id: Date.now().toString(),
-        type: 'success',
-        message: `Versement ${key.slice(-1)} mis à jour avec succès.`
+      const { error: updateError } = await supabase.rpc('update_student_payment_installments', {
+        p_payment_id: id,
+        p_installment_1: parsed[0],
+        p_installment_2: parsed[1],
+        p_installment_3: parsed[2],
       })
+      if (updateError) throw new Error(updateError.message)
+      setToast({ id: Date.now().toString(), type: 'success', message: 'Les versements ont été enregistrés.' })
       onSuccess?.()
-    } catch (err) {
-      setVerst_1(prevState.v_1)
-      setVerst_2(prevState.v_2)
-      setVerst_3(prevState.v_3)
-      setToast({
-        id: Date.now().toString(),
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Erreur lors de la mise à jour du versement'
-      })
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Impossible d’enregistrer les versements.')
     } finally {
-      setLoading(false)
+      setSaving(false)
     }
   }
 
-  const toggleItems = [
-    { key: 'v_1' as const, label: 'Versement 1', value: verst_1 },
-    { key: 'v_2' as const, label: 'Versement 2', value: verst_2 },
-    { key: 'v_3' as const, label: 'Versement 3', value: verst_3 }
+  return (
+    <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+      {toast && <Toast type={toast.type} message={toast.message} onClose={() => setToast(null)} />}
+      <div className="mb-4">
+        <h3 className="text-lg font-bold text-gray-900">Répartition des versements</h3>
+        <p className="mt-1 text-sm text-gray-600">
+          Les trois montants doivent totaliser le prix annuel de {formatCurrency(price)} {CURRENCY}.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {amounts.map((amount, index) => (
+          <label key={index} className="block text-sm font-semibold text-gray-700">
+            Versement {index + 1}
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={amount}
+              onChange={event => setAmounts(current => current.map((value, itemIndex) => itemIndex === index ? event.target.value : value))}
+              disabled={saving}
+              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2.5 font-medium focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:bg-gray-100"
+            />
+          </label>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-3 text-sm font-medium text-red-700">{error}</p>}
+      <button
+        type="button"
+        onClick={saveInstallments}
+        disabled={saving}
+        className="mt-4 min-h-11 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+      >
+        {saving ? 'Enregistrement…' : 'Enregistrer les versements'}
+      </button>
+    </section>
+  )
+}
+
+// Installment completion is recalculated from payment balance by the database.
+export function Confirm({ v_1, v_2, v_3 }: StudentIdProp) {
+  const items = [
+    { label: 'Versement 1', complete: v_1 },
+    { label: 'Versement 2', complete: v_2 },
+    { label: 'Versement 3', complete: v_3 },
   ]
 
   return (
-    <>
-      {toast && (
-        <Toast type={toast.type} message={toast.message} onClose={() => setToast(null)} />
-      )}
-      <div className="grid gap-4 sm:grid-cols-3">
-        {toggleItems.map((item) => (
-          <div key={item.key} className="bg-white rounded-3xl border border-gray-200 shadow-sm p-5 transition hover:shadow-md">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-gray-900">{item.label}</p>
-                <p className="text-xs text-gray-500 mt-1">Cliquez pour basculer</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleToggle(item.key, !item.value)}
-                disabled={loading}
-                className={`relative inline-flex h-9 w-16 shrink-0 items-center rounded-full p-1 transition ${item.value ? 'bg-emerald-500' : 'bg-gray-300'}`}
-              >
-                <span className={`inline-block h-7 w-7 rounded-full bg-white shadow transform transition ${item.value ? 'translate-x-7' : 'translate-x-0'}`} />
-              </button>
-            </div>
-
-            <div className="mt-4 flex items-center justify-between gap-3">
-              <span className={`text-sm font-semibold ${item.value ? 'text-emerald-600' : 'text-rose-600'}`}>
-                {item.value ? 'Complet' : 'Incomplet'}
-              </span>
-              {loading && (
-                <span className="inline-flex items-center gap-2 text-xs text-gray-500">
-                  <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                    <circle cx="12" cy="12" r="10" strokeWidth="3" strokeOpacity="0.25" />
-                    <path d="M22 12a10 10 0 00-10-10" strokeWidth="3" strokeLinecap="round" />
-                  </svg>
-                  Sauvegarde...
-                </span>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    </>
+    <div className="grid gap-3 sm:grid-cols-3">
+      {items.map(item => (
+        <div key={item.label} className="rounded-xl border border-gray-200 bg-white p-4">
+          <p className="text-sm font-semibold text-gray-900">{item.label}</p>
+          <p className={`mt-2 text-sm font-semibold ${item.complete ? 'text-emerald-700' : 'text-amber-700'}`}>
+            {item.complete ? 'Complet' : 'Incomplet'}
+          </p>
+        </div>
+      ))}
+    </div>
   )
 }
 // ============ PAYMENTS HISTORY ============
@@ -2470,12 +2532,15 @@ export function Payments() {
   const [reloadKey, setReloadKey] = useState(0)
   const [showLevelModal, setShowLevelModal] = useState(false)
   const [levelDraft, setLevelDraft] = useState("")
+  const [priceDraft, setPriceDraft] = useState("")
   const [levelSaving, setLevelSaving] = useState(false)
   const [levelError, setLevelError] = useState("")
   const [levelToast, setLevelToast] = useState<Toast | null>(null)
-  const [versement, setVersement] = useState<{ v_1: number; v_2: number }>({ v_1: 0, v_2: 0 })
   const [role,setRole] = useState<string | null>(null)
+  const [userRole, setUserRole] = useState<string | null>(null)
   const [level, setLevel] = useState<number | null>(null)
+  const [facultyDuration, setFacultyDuration] = useState<number | null>(null)
+  const [facultyStandardPrice, setFacultyStandardPrice] = useState<number | null>(null)
   const searchParams = useSearchParams()
   const studentId = searchParams.get('id')
 
@@ -2490,22 +2555,27 @@ export function Payments() {
       return
     }
     if (!currentPayment) return
+    const selectedPrice = Number(priceDraft)
+    if (!Number.isFinite(selectedPrice) || selectedPrice <= 0) {
+      setLevelError("Le prix annuel doit être supérieur à 0.")
+      return
+    }
 
     setLevelSaving(true)
     setLevelError("")
     try {
-      const { error } = await supabase
-        .from('student_payment')
-        .update({ level: nextLevel })
-        .eq('id', currentPayment.id)
-
-      if (error) throw error
+      const { error } = await supabase.rpc('switch_student_payment_year', {
+        p_student_id: Number(studentId),
+        p_year_study: nextLevel,
+        p_price: selectedPrice,
+      })
+      if (error) throw new Error(error.message)
 
       setShowLevelModal(false)
       setLevelToast({
         id: Date.now().toString(),
         type: 'success',
-        message: "L’année d’étude a été mise à jour avec succès."
+        message: "L’année d’étude et son dossier de paiement ont été mis à jour."
       })
       refreshPayments()
     } catch (err) {
@@ -2548,44 +2618,51 @@ export function Payments() {
         if (paymentError) throw paymentError
         if (studentError) throw studentError
 
-        const currentPayment = paymentData?.[0] ?? null
-        const [versementResult, statusResult, userResult] = await Promise.all([
-          currentPayment?.faculty
-            ? supabase.from('faculty_price').select('v_1, v_2').eq('faculty', currentPayment.faculty).maybeSingle()
-            : Promise.resolve({ data: null, error: null }),
-          supabase
+        const statusResult = await supabase
             .from('student_status')
-            .select('year_study')
+            .select('year_study, academic_year')
             .eq('student_id', studentId)
             .order('id', { ascending: false })
             .limit(1)
-            .maybeSingle(),
-          supabase.auth.getUser(),
-        ]) 
-
-        if (versementResult.error) throw versementResult.error
+            .maybeSingle()
         if (statusResult.error) throw statusResult.error
+
+        const status = statusResult.data
+        const currentPayment = paymentData?.find(payment =>
+          toNumber(payment.year_study) === toNumber(status?.year_study)
+          && payment.academic_year === status?.academic_year
+        ) ?? paymentData?.[0] ?? null
+
+        const [facultyPriceResult, userResult] = await Promise.all([
+          currentPayment?.faculty
+            ? supabase.from('faculty_price').select('price, duration_years').eq('faculty', currentPayment.faculty).maybeSingle()
+            : Promise.resolve({ data: null, error: null }),
+          supabase.auth.getUser(),
+        ])
+
+        if (facultyPriceResult.error) throw facultyPriceResult.error
         if (userResult.error) throw userResult.error
         let cashierName: string | null = null
+        let cashierRole: string | null = null
         if (userResult.data.user) {
           const { data: profile, error: profileError } = await supabase
             .from('profiles')
-            .select('full_name')
+            .select('full_name, role')
             .eq('id', userResult.data.user.id)
             .maybeSingle()
           if (profileError) throw profileError
           cashierName = profile?.full_name ?? null
+          cashierRole = profile?.role ?? null
         }
 
         if (!isCurrent) return
-        setPayments(paymentData ?? [])
+        setPayments(currentPayment ? [currentPayment] : [])
         setStudent(studentData)
-        setLevel(statusResult.data?.year_study ?? null)
-        setVersement({
-          v_1: toNumber(versementResult.data?.v_1),
-          v_2: toNumber(versementResult.data?.v_2),
-        })
+        setLevel(status?.year_study ?? null)
+        setFacultyDuration(facultyPriceResult.data?.duration_years ?? null)
+        setFacultyStandardPrice(facultyPriceResult.data?.price ?? null)
         setRole(cashierName)
+        setUserRole(cashierRole)
       } catch (err) {
         if (isCurrent) {
           setStudent(null)
@@ -2650,6 +2727,9 @@ export function Payments() {
           <p className="text-blue-100 text-sm">ID Étudiant: #{student.id}</p>
           <p className="text-blue-100 text-sm">Code Étudiant: #{student.student_code}</p>
           <p className="text-blue-100 text-sm">Année: {level ?? 'Non renseignée'}</p>
+          {currentPayment?.academic_year && (
+            <p className="text-blue-100 text-sm">Année académique: {currentPayment.academic_year}</p>
+          )}
         </div>
 
         {/* Export Buttons */}
@@ -2749,7 +2829,8 @@ export function Payments() {
                   aria-label="Modifier l’année d’étude"
                   title="Modifier l’année d’étude"
                   onClick={() => {
-                    setLevelDraft(currentPayment.level === null ? "" : String(currentPayment.level))
+                    setLevelDraft(currentPayment.level == null ? "" : String(currentPayment.level))
+                    setPriceDraft(String(toNumber(currentPayment.price)))
                     setLevelError("")
                     setShowLevelModal(true)
                   }}
@@ -2783,7 +2864,7 @@ export function Payments() {
                 Modifier l’année d’étude
               </h2>
               <p className="mt-2 text-sm text-gray-600">
-                Confirmez la modification de l’année d’étude de {currentPayment.level ?? 'Non renseignée'} à {levelDraft || '—'}.
+                Chaque année académique possède son propre solde et son propre historique. Un dossier déjà existant sera repris sans réinitialiser son solde.
               </p>
               <label htmlFor="payment-level" className="mt-5 block text-sm font-semibold text-gray-700">
                 Nouvelle année
@@ -2792,6 +2873,7 @@ export function Payments() {
                 id="payment-level"
                 type="number"
                 min="1"
+                max={facultyDuration ?? undefined}
                 step="1"
                 value={levelDraft}
                 onChange={(event) => {
@@ -2801,6 +2883,40 @@ export function Payments() {
                 disabled={levelSaving}
                 className="mt-2 w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-lg font-semibold focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:bg-gray-100"
               />
+              {facultyDuration !== null && (
+                <p className="mt-2 text-sm text-gray-600">
+                  Année académique : {getAcademicYearLabel(getAcademicStartYear(new Date()), Number(levelDraft), facultyDuration) ?? 'Choisissez une année disponible'}
+                </p>
+              )}
+              <label htmlFor="payment-year-price" className="mt-4 block text-sm font-semibold text-gray-700">
+                Prix annuel pour cette année
+              </label>
+              <input
+                id="payment-year-price"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={priceDraft}
+                onChange={(event) => {
+                  setPriceDraft(event.target.value)
+                  setLevelError("")
+                }}
+                disabled={levelSaving || userRole !== 'admin'}
+                className="mt-2 w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-lg font-semibold focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:bg-gray-100"
+              />
+              {userRole === 'admin' && facultyStandardPrice !== null && (
+                <button
+                  type="button"
+                  onClick={() => setPriceDraft(String(facultyStandardPrice))}
+                  disabled={levelSaving}
+                  className="mt-2 text-sm font-semibold text-blue-700 underline underline-offset-2"
+                >
+                  Utiliser le prix actuel de la faculté ({formatCurrency(facultyStandardPrice)} {CURRENCY})
+                </button>
+              )}
+              <p className="mt-2 text-xs text-gray-500">
+                Le prix actuel de l’étudiant est prérempli. Modifiez-le ici si le nouveau prix doit être différent.
+              </p>
               {levelError && (
                 <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                   {levelError}
@@ -2835,13 +2951,23 @@ export function Payments() {
               v_1={Boolean(currentPayment.v_1)}
               v_2={Boolean(currentPayment.v_2)}
               v_3={Boolean(currentPayment.v_3)}
-              onSuccess={refreshPayments}
             />
           </div>
         ) : (
           <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-800">
             Aucune information de paiement n’est enregistrée pour cet étudiant.
           </p>
+        )}
+
+        {currentPayment && (
+          <InstallmentEditor
+            id={currentPayment.id}
+            price={toNumber(currentPayment.price)}
+            installment_1={toNumber(currentPayment.installment_1)}
+            installment_2={toNumber(currentPayment.installment_2)}
+            installment_3={toNumber(currentPayment.installment_3)}
+            onSuccess={refreshPayments}
+          />
         )}
 
         {/* Payment Form */}
@@ -2855,16 +2981,11 @@ export function Payments() {
             </h3>
             <Pay
               id={currentPayment.id}
-              student_id={Number(studentId)}
               price={toNumber(currentPayment.price ?? 0)}
               discount={toNumber(currentPayment.discount ?? 0)}
               balance={toNumber(currentPayment.balance ?? 0)}
-              history={currentPayment.payment_history || []}
+              canManageAdjustments={userRole === 'admin'}
               onSuccess={refreshPayments}
-              v_1={toNumber(versement?.v_1 ?? 0)}
-              v_2={toNumber(versement?.v_2 ?? 0)}
-              remise={toNumber(currentPayment?.discount ?? 0)}
-              level={Number(currentPayment?.level ?? 0) || null}
             />
           </div>
         )}
@@ -3006,9 +3127,9 @@ export function QrcodeScan() {
 
       if (studentError) throw studentError
 
-      const [{ data: paymentData, error: paymentError }, { data: statusData, error: statusError }, { data: facultyData, error: facultyError }] = await Promise.all([
-        supabase.from('student_payment').select('balance, discount, price, v_1, v_2, v_3').eq('student_id', scanresult).order('id', { ascending: false }).limit(1).maybeSingle(),
-        supabase.from('student_status').select('academic_year').eq('student_id', scanresult).order('id', { ascending: false }).limit(1).maybeSingle(),
+      const [{ data: paymentRows, error: paymentError }, { data: statusRows, error: statusError }, { data: facultyData, error: facultyError }] = await Promise.all([
+        supabase.from('student_payment').select('balance, discount, price, v_1, v_2, v_3, year_study, academic_year, installment_1, installment_2, installment_3').eq('student_id', scanresult).order('id', { ascending: false }),
+        supabase.from('student_status').select('academic_year, year_study').eq('student_id', scanresult).order('id', { ascending: false }),
         studentData.faculty
           ? supabase.from('faculty_price').select('v_1, v_2, v_3').eq('faculty', studentData.faculty).maybeSingle()
           : Promise.resolve({ data: null, error: null }),
@@ -3017,6 +3138,11 @@ export function QrcodeScan() {
       if (paymentError) throw paymentError
       if (statusError) throw statusError
       if (facultyError) throw facultyError
+      const statusData = statusRows?.[0]
+      const paymentData = paymentRows?.find(payment =>
+        toNumber(payment.year_study) === toNumber(statusData?.year_study)
+        && payment.academic_year === statusData?.academic_year
+      ) ?? paymentRows?.[0]
       if (!paymentData) throw new Error('Aucune information de paiement trouvée pour cet étudiant.')
       if (!facultyData) throw new Error('Aucun montant de versement trouvé pour la faculté de cet étudiant.')
 
@@ -3029,7 +3155,11 @@ export function QrcodeScan() {
         v_3: Boolean(paymentData.v_3),
       }
       const totals = adjustInstallmentTotals(
-        [toNumber(facultyData.v_1), toNumber(facultyData.v_2), toNumber(facultyData.v_3)],
+        [
+          toNumber(paymentData.installment_1 ?? facultyData.v_1),
+          toNumber(paymentData.installment_2 ?? facultyData.v_2),
+          toNumber(paymentData.installment_3 ?? facultyData.v_3),
+        ],
         currentPayment.price
       )
       const discountedTotals = applyDiscountToInstallments(totals, currentPayment.discount)

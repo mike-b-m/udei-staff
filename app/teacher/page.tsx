@@ -2,7 +2,7 @@
 import { supabase } from "@/app/component/db";
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
-import TheacherInput, { ReadNote, Readsession, TeacherSession, TheacherInput2 } from "@/app/component/teacher/teacher";
+import TheacherInput from "@/app/component/teacher/teacher";
 import { useFaculties } from "@/app/component/student-infos/useFaculties";
 import { useAuth } from "../component/provider/AuthProvider";
 
@@ -69,8 +69,9 @@ export default function Teacher() {
                 
                 // Get students
                 const { data: stud, error: second } = await supabase.from('student_status')
-                    .select('id,student_id,year_study')
-                    .eq('year_study', search3);
+                    .select('id,student_id,year_study,academic_year,faculty')
+                    .eq('year_study', search3)
+                    .eq('faculty', search);
 
                 // Get exams
                 const { data: exa, error: third } = await supabase.from('exam')
@@ -272,6 +273,7 @@ export default function Teacher() {
                                                         name={''}
                                                         matiere={faculty}
                                                         id={exa.student_id}
+                                                        academicYear={exa.academic_year ?? null}
                                                         passgrade={program.find(p => p.matiere === faculty)?.pass_grade || 0}
                                                     />
                                                 </div>

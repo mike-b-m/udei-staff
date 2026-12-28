@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
   //  const supabase = createClient(supabaseUrl, supabaseServiceKey)
   const [studentRes, gradesRes, statusRes, programRes] = await Promise.all([
     supabase.from('student').select('*').eq('id', studentId).single(),
-    supabase.from('exam').select('*').eq('student_id', studentId),
+    supabase.from('exam_final').select('*').eq('student_id', studentId),
     supabase.from('student_status').select('*').eq('student_id', studentId),
     supabase.from('course_program_catalog').select('*'),
   ])
@@ -43,27 +43,28 @@ export async function GET(request: NextRequest) {
 
   // Calculate GPA from grades
   const gradeEntries: GradeEntry[] = grades.map((g: Record<string, unknown>) => {
-    const finalScore = Number(g.final) || 0
-    const course = programs.find((p: Record<string, unknown>) => p.courses === g.matière)
+    const finalScore = Number(g.final_score) || 0
+    const course = programs.find((p: Record<string, unknown>) => p.courses === g.matiere)
     return { score: finalScore, credits: Number(course?.credit) || 3 }
   })
   const gpa = calculateGPA(gradeEntries)
 
   // Build transcript data with grade info
   const transcriptGrades = grades.map((g: Record<string, unknown>) => {
-    const finalScore = Number(g.final) || 0
+    const finalScore = Number(g.final_score) || 0
     const gradeInfo = getGradeInfo(finalScore)
-    const course = programs.find((p: Record<string, unknown>) => p.courses === g.matière)
+    const course = programs.find((p: Record<string, unknown>) => p.courses === g.matiere)
     return {
-      matiere: g.matière,
+      matiere: g.matiere,
       intra: g.intra,
       final: g.final,
-      reprise: g.reprise,
+      reprise: g.reprise_note,
       session: g.session,
-      year: g.year,
+      year: g.year_study,
       letter: gradeInfo.letter,
       label: gradeInfo.label,
-      status: gradeInfo.status,
+      status: g.result_status,
+      pass_grade: g.pass_grade,
       points: gradeInfo.points,
       credits: Number(course?.credit) || 3,
     }
