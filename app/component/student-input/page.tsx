@@ -49,7 +49,6 @@ const REQUIRED_FIELDS = [
   'marital_status',
   'adress',
   'phone_number',
-  'email',
   'sex',
   'faculty',
   'academy'
@@ -419,7 +418,6 @@ const listgroup = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
                 type="email"
                 value={formData.email}
                 onChange={handleInputChange('email')}
-                required
                 error={errors.email}
               />
               <Input
