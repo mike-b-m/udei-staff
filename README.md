@@ -13,6 +13,7 @@ The platform is designed for university administrators, academic staff, professo
 - Student profile management, search, editing, photo upload, and printable student information sheets.
 - Student code generation and student-card QR code generation.
 - Staff account creation and profile management.
+- Staff account deletion archives account details and preserves identity links for existing records.
 - Faculty and academic configuration.
 
 ### Enrollment and Academic Programs
@@ -157,8 +158,10 @@ The SQL migrations in [`supabase/migrations`](supabase/migrations) establish and
 - Lessons and lesson progress.
 - Attendance seances, days, records, and summaries.
 - Row Level Security policies, indexes, and summary/update triggers.
+- Staff-account archive, durable account identities, and role checks that prevent deleted users from accessing staff workflows.
 
 Apply migrations in sequence through the Supabase SQL editor or Supabase CLI. Some legacy core table definitions are external to this repository, so the deployment database should be reviewed before applying changes.
+Permanent account deletion also requires `SUPABASE_SERVICE_ROLE_KEY` in the server environment (for example, `.env.local` and deployment secrets). Never expose this key with a `NEXT_PUBLIC_` prefix.
 
 ## Getting Started
 npm start         # Start the production server

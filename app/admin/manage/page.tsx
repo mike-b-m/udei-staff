@@ -65,7 +65,7 @@ export default function ManageProfPage() {
     const fetchData = async () => {
         setLoading(true)
         const [profRes, assignRes, lectRes] = await Promise.all([
-            supabase.from('profiles').select('id, full_name, role, email').eq('role', 'prof'),
+            supabase.from('profiles').select('id, full_name, role, email').eq('role', 'prof').is('auth_deleted_at', null),
             supabase.from('prof_assignment').select('*'),
             supabase.from('lecture_upload').select('*').order('created_at', { ascending: false })
         ])

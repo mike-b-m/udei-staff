@@ -2,6 +2,7 @@
 import { supabase } from "../db";
 import { useState, useEffect } from "react";
 import Time from "../time/time";
+import { useAuth } from "../provider/AuthProvider";
 
 // Types
 type StaffProfile = {
@@ -11,6 +12,8 @@ type StaffProfile = {
   email: string
   phone?: string
   created_at: string
+  disabled_at?: string | null
+  auth_deleted_at?: string | null
 }
 
 type ValidationError = {
@@ -95,6 +98,9 @@ function EditProfileModal({ isOpen, onClose, profile, onSaved }: {
 }
 
 export default function SignUp() {
+  const { role: currentRole, user: currentUser } = useAuth()
+  const canManageAccounts = ['admin', 'administration'].includes(currentRole ?? '')
+
   // Form state
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -110,6 +116,9 @@ export default function SignUp() {
   const [errorMessage, setErrorMessage] = useState('')
   const [validationErrors, setValidationErrors] = useState<ValidationError[]>([])
   const [editProfile, setEditProfile] = useState<StaffProfile | null>(null)
+  const [profileToDelete, setProfileToDelete] = useState<StaffProfile | null>(null)
+  const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState('')
 
   // Fetch profiles on mount
   useEffect(() => {
@@ -138,6 +147,7 @@ export default function SignUp() {
         .from('profiles')
         .select('*')
         .neq('role', 'student') // Exclude students
+        .is('auth_deleted_at', null)
         .order('created_at', { ascending: false })
 
       if (error) throw error
@@ -147,6 +157,31 @@ export default function SignUp() {
       setErrorMessage('Erreur lors du chargement des comptes')
     } finally {
       setFetchingProfiles(false)
+    }
+  }
+
+  const handleDeleteAccount = async () => {
+    if (!profileToDelete) return
+
+    setDeletingProfileId(profileToDelete.id)
+    setDeleteError('')
+    try {
+      const response = await fetch('/api/admin/accounts', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profileId: profileToDelete.id }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Impossible de supprimer ce compte.')
+
+      const deletedName = profileToDelete.full_name
+      setProfiles(current => current.filter(profile => profile.id !== profileToDelete.id))
+      setProfileToDelete(null)
+      setSuccessMessage(`Le compte de ${deletedName} a été supprimé. Ses informations et son nom restent dans l’archive.`)
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Impossible de supprimer ce compte.')
+    } finally {
+      setDeletingProfileId(null)
     }
   }
 
@@ -442,6 +477,50 @@ export default function SignUp() {
                 <h3 className="text-xl font-bold text-white">Comptes Créés</h3>
               </div>
 
+              {profileToDelete && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                  <section
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="delete-account-title"
+                    className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl"
+                  >
+                    <h2 id="delete-account-title" className="text-xl font-bold text-gray-900">
+                      Supprimer définitivement le compte ?
+                    </h2>
+                    <p className="mt-3 text-sm leading-6 text-gray-600">
+                      <strong>{profileToDelete.full_name}</strong> ne pourra plus se connecter. Son profil et son identifiant resteront conservés pour relier les données qu’il a créées; une copie de ses informations sera aussi placée dans l’archive des comptes supprimés.
+                    </p>
+                    {deleteError && (
+                      <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                        {deleteError}
+                      </p>
+                    )}
+                    <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileToDelete(null)
+                          setDeleteError('')
+                        }}
+                        disabled={deletingProfileId !== null}
+                        className="rounded-lg bg-gray-100 px-4 py-2.5 font-semibold text-gray-700 hover:bg-gray-200 disabled:opacity-50"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteAccount}
+                        disabled={deletingProfileId !== null}
+                        className="rounded-lg bg-red-600 px-4 py-2.5 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {deletingProfileId ? 'Suppression...' : 'Supprimer définitivement'}
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
+
               {fetchingProfiles ? (
                 <div className="p-8 text-center">
                   <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
@@ -469,6 +548,7 @@ export default function SignUp() {
                       <tr className="bg-gray-50 border-b-2 border-gray-200">
                         <th className="px-4 py-3 text-left text-sm font-semibold text-gray-900">Nom Complet</th>
                         <th className="px-4 py-3 text-left text-sm font-semibold text-gray-900">Rôle</th>
+                        <th className="px-4 py-3 text-left text-sm font-semibold text-gray-900">Statut</th>
                         <th className="px-4 py-3 text-left text-sm font-semibold text-gray-900 hidden sm:table-cell">Email</th>
                         <th className="px-4 py-3 text-left text-sm font-semibold text-gray-900 hidden md:table-cell">Date Création</th>
                         <th className="px-4 py-3 text-center text-sm font-semibold text-gray-900">Actions</th>
@@ -483,18 +563,42 @@ export default function SignUp() {
                               {profile.role}
                             </span>
                           </td>
+                          <td className="px-4 py-3 text-sm">
+                            <span className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${profile.disabled_at ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                              {profile.disabled_at ? 'Désactivé' : 'Actif'}
+                            </span>
+                          </td>
                           <td className="px-4 py-3 text-sm text-gray-600 hidden sm:table-cell">{profile.email}</td>
                           <td className="px-4 py-3 text-sm text-gray-600 hidden md:table-cell">
                             <Time open={profile.created_at} />
                           </td>
                           <td className="px-4 py-3 text-center">
-                            <button
-                              onClick={() => setEditProfile(profile)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition text-xs font-medium"
-                            >
-                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                              Modifier
-                            </button>
+                            <div className="flex flex-wrap justify-center gap-2">
+                              <button
+                                onClick={() => setEditProfile(profile)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition text-xs font-medium"
+                              >
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                                Modifier
+                              </button>
+                              {canManageAccounts && profile.id !== currentUser?.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteError('')
+                                    setProfileToDelete(profile)
+                                  }}
+                                  disabled={deletingProfileId === profile.id}
+                                  aria-label={`Supprimer le compte de ${profile.full_name}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                                >
+                                  <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M9 7V4h6v3m-9 0h12" />
+                                  </svg>
+                                  Supprimer
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}

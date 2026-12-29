@@ -21,19 +21,26 @@ export default function LogIn() {
       try {
         const { data: { user } } = await supabase.auth.getUser()
         if (user) {
-          const { data: profile } = await supabase
+          const { data: profile, error: profileError } = await supabase
             .from('profiles')
-            .select('role')
+            .select('role, disabled_at')
             .eq('id', user.id)
             .maybeSingle()
-          router.replace(profile?.role === 'student' ? '/student' : '/admin')
+          if (profileError) {
+            console.error('Error checking account status:', profileError.message)
+          } else if (profile?.disabled_at) {
+            await supabase.auth.signOut()
+            setError('Identifiants invalides ou compte indisponible.')
+          } else {
+            router.replace(profile?.role === 'student' ? '/student' : '/admin')
+          }
         }
       } catch (err) {
         console.error('Error checking session:', err)
       }
     }
     checkSession()
-  }, [])
+  }, [router])
 
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -56,11 +63,16 @@ export default function LogIn() {
       if (signInError) throw signInError
 
       if (data.user) {
-        const { data: profile } = await supabase
+        const { data: profile, error: profileError } = await supabase
           .from('profiles')
-          .select('role')
+          .select('role, disabled_at')
           .eq('id', data.user.id)
           .maybeSingle()
+        if (profileError) throw profileError
+        if (profile?.disabled_at) {
+          await supabase.auth.signOut()
+          throw new Error('Identifiants invalides ou compte indisponible.')
+        }
 
         setSuccess(true)
         setEmail('')
@@ -73,7 +85,10 @@ export default function LogIn() {
       }
     } catch (err) {
       console.error('Login error:', err)
-      setError(err instanceof Error ? err.message : 'Erreur de connexion')
+      const message = err instanceof Error ? err.message : 'Erreur de connexion'
+      setError(/banned|disabled|inactive/i.test(message)
+        ? 'Identifiants invalides ou compte indisponible.'
+        : message)
     } finally {
       setLoading(false)
     }
