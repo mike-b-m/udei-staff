@@ -2911,10 +2911,10 @@ export function Payments() {
                   setPriceDraft(event.target.value)
                   setLevelError("")
                 }}
-                disabled={levelSaving || userRole !== 'admin'}
+                disabled={levelSaving || !canManagePayment}
                 className="mt-2 w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-lg font-semibold focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:bg-gray-100"
               />
-              {userRole === 'admin' && facultyStandardPrice !== null && (
+              {canManagePayment && facultyStandardPrice !== null && (
                 <button
                   type="button"
                   onClick={() => setPriceDraft(String(facultyStandardPrice))}
