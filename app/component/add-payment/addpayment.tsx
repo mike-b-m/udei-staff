@@ -2538,6 +2538,7 @@ export function Payments() {
   const [levelToast, setLevelToast] = useState<Toast | null>(null)
   const [role,setRole] = useState<string | null>(null)
   const [userRole, setUserRole] = useState<string | null>(null)
+  const canManagePayment = userRole === 'admin' || userRole === 'administration'
   const [level, setLevel] = useState<number | null>(null)
   const [facultyDuration, setFacultyDuration] = useState<number | null>(null)
   const [facultyStandardPrice, setFacultyStandardPrice] = useState<number | null>(null)
@@ -2549,6 +2550,10 @@ export function Payments() {
   }, [])
 
   const handleLevelSave = async () => {
+    if (!canManagePayment) {
+      setLevelError("Seuls les administrateurs et le personnel d’administration peuvent modifier les paiements.")
+      return
+    }
     const nextLevel = Number(levelDraft)
     if (!Number.isInteger(nextLevel) || nextLevel < 1) {
       setLevelError("L’année doit être un nombre entier supérieur à 0.")
@@ -2731,6 +2736,11 @@ export function Payments() {
             <p className="text-blue-100 text-sm">Année académique: {currentPayment.academic_year}</p>
           )}
         </div>
+        {!canManagePayment && (
+          <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            Consultation uniquement : seuls les administrateurs et le personnel d’administration peuvent modifier les paiements.
+          </p>
+        )}
 
         {/* Export Buttons */}
         {currentPayment?.payment_history && currentPayment.payment_history.length > 0 && (
@@ -2824,7 +2834,7 @@ export function Payments() {
             <div className="bg-white rounded-lg border-2 border-gray-200 shadow-md p-4 sm:p-6">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold text-gray-600 uppercase tracking-wider">Année</p>
-                <button
+                {canManagePayment && <button
                   type="button"
                   aria-label="Modifier l’année d’étude"
                   title="Modifier l’année d’étude"
@@ -2840,14 +2850,14 @@ export function Payments() {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m16.862 4.487 2.651 2.651M7 17l4.5-.9L19.5 8.1a1.875 1.875 0 0 0-2.652-2.652L8.85 13.45 7 17Z" />
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
                   </svg>
-                </button>
+                </button>}
               </div>
               <p className="text-lg font-bold text-gray-800 mt-2">{currentPayment.level ?? 'Non renseignée'}</p>
             </div>
           </div>
         )}
 
-        {showLevelModal && currentPayment && (
+        {canManagePayment && showLevelModal && currentPayment && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
             onMouseDown={(event) => {
@@ -2959,7 +2969,7 @@ export function Payments() {
           </p>
         )}
 
-        {currentPayment && (
+        {canManagePayment && currentPayment && (
           <InstallmentEditor
             id={currentPayment.id}
             price={toNumber(currentPayment.price)}
@@ -2971,7 +2981,7 @@ export function Payments() {
         )}
 
         {/* Payment Form */}
-        {currentPayment && (
+        {canManagePayment && currentPayment && (
           <div className="bg-white rounded-lg border-2 border-green-200 shadow-lg p-4 sm:p-6">
             <h3 className="text-lg sm:text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
               <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
